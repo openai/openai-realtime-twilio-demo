@@ -49,7 +49,7 @@ export default function ChecklistAndConfig({
     appendedTwimlUrl && currentVoiceUrl && appendedTwimlUrl !== currentVoiceUrl;
 
   useEffect(() => {
-    let polling = true;
+    let polling = false;
 
     const pollChecks = async () => {
       try {
