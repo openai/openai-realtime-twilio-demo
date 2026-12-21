@@ -18,7 +18,9 @@ Make sure all vars in `webapp/.env` and `websocket-server/.env` are set correctl
 
 ## Overview
 
-This repo implements a phone calling assistant with the Realtime API and Twilio, and had two main parts: the `webapp`, and the `websocket-server`.
+The demo connects Twilio to `gpt-realtime-2.1` over a [Realtime WebSocket](https://developers.openai.com/api/docs/guides/voice-websockets?api=realtime). It forwards 8 kHz mono G.711 μ-law audio (`audio/pcmu`) in both directions. Server voice activity detection commits caller turns for [`gpt-transcribe`](https://developers.openai.com/api/reference/resources/realtime/client-events#session.update) and interrupts assistant playback when the caller starts speaking. Set the voice before the first assistant reply. Later voice changes apply to the next call.
+
+The demo has two parts.
 
 1. `webapp`: NextJS app to serve as a frontend for call configuration and transcripts
 2. `websocket-server`: Express backend that handles connection from Twilio, connects it to the Realtime API, and forwards messages to the frontend
@@ -58,9 +60,13 @@ Call
    - between Twilio and the Realtime API
    - between the frontend and the Realtime API
 
+### Test without placing a call
+
+In `websocket-server`, run `npm test` after installing dependencies. The tests use synthetic audio, mock WebSockets, and the frontend transcript handler. They require no credentials.
+
 ### Function Calling
 
-This demo mocks out function calls so you can provide sample responses. In reality you could handle the function call, execute some code, and then supply the response back to the model.
+The server runs the weather tool and accepts manual replies for custom functions in the panel. It requests one follow-up response after all tools in a turn have returned. If the caller interrupts, outstanding replies for that turn are discarded.
 
 ## Full Setup
 

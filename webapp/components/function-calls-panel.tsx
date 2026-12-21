@@ -52,8 +52,6 @@ const FunctionCallsPanel: React.FC<FunctionCallsPanelProps> = ({
         },
       })
     );
-    // Ask the model to continue after providing the tool response
-    ws.send(JSON.stringify({ type: "response.create" }));
   };
 
   return (
@@ -74,15 +72,15 @@ const FunctionCallsPanel: React.FC<FunctionCallsPanelProps> = ({
                 <div className="flex items-center justify-between">
                   <h3 className="font-medium text-sm">{call.name}</h3>
                   <Badge variant={call.completed ? "default" : "secondary"}>
-                    {call.completed ? "Completed" : "Pending"}
+                    {call.completed ? "Completed" : call.status === "cancelled" ? "Cancelled" : "Pending"}
                   </Badge>
                 </div>
 
                 <div className="text-sm text-muted-foreground font-mono break-all">
-                  {JSON.stringify(call.params)}
+                  {call.arguments}
                 </div>
 
-                {!call.completed ? (
+                {call.status === "cancelled" ? null : !call.completed ? (
                   <div className="space-y-2">
                     <Input
                       placeholder="Enter response"
@@ -103,7 +101,7 @@ const FunctionCallsPanel: React.FC<FunctionCallsPanelProps> = ({
                   </div>
                 ) : (
                   <div className="text-sm rounded-md bg-muted p-3">
-                    {JSON.stringify(JSON.parse(call.response || ""))}
+                    {call.response}
                   </div>
                 )}
               </div>
