@@ -28,7 +28,6 @@ const CallInterface = () => {
 
       newWs.onmessage = (event) => {
         const data = JSON.parse(event.data);
-        console.log("Received logs event:", data);
         handleRealtimeEvent(data, setItems);
       };
 
@@ -65,7 +64,6 @@ const CallInterface = () => {
                       ...config,
                     },
                   };
-                  console.log("Sending update event:", updateEvent);
                   ws.send(JSON.stringify(updateEvent));
                 }
               }}

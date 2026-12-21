@@ -3,13 +3,14 @@ export type Item = {
   object: string; // e.g. "realtime.item"
   type: "message" | "function_call" | "function_call_output";
   timestamp?: string;
-  status?: "running" | "completed";
+  status?: "running" | "completed" | "cancelled";
   // For "message" items
   role?: "system" | "user" | "assistant" | "tool";
   content?: { type: string; text: string }[];
   // For "function_call" items
   name?: string;
   call_id?: string;
+  arguments?: string;
   params?: Record<string, any>;
   // For "function_call_output" items
   output?: string;

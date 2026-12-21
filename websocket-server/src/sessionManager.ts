@@ -1,14 +1,27 @@
 import { RawData, WebSocket } from "ws";
 import functions from "./functionHandlers";
+import type { FunctionCallItem, FunctionHandler } from "./types";
 
 interface Session {
   twilioConn?: WebSocket;
   frontendConn?: WebSocket;
   modelConn?: WebSocket;
   streamSid?: string;
-  saved_config?: any;
-  lastAssistantItem?: string;
-  responseStartTimestamp?: number;
+  savedConfig?: {
+    voice?: string;
+    instructions?: string;
+    tools?: unknown[];
+  };
+  pendingAudio?: string[];
+  pendingTools?: Map<string, "backend" | "frontend">;
+  playback?: {
+    itemId: string;
+    contentIndex: number;
+    startTimestamp: number;
+    bytes: number;
+    pendingMark?: string;
+  };
+  interruptedItemId?: string;
   latestMediaTimestamp?: number;
   openAIApiKey?: string;
 }
@@ -16,22 +29,16 @@ interface Session {
 let session: Session = {};
 
 export function handleCallConnection(ws: WebSocket, openAIApiKey: string) {
-  cleanupConnection(session.twilioConn);
+  endCall();
   session.twilioConn = ws;
   session.openAIApiKey = openAIApiKey;
 
-  ws.on("message", handleTwilioMessage);
-  ws.on("error", ws.close);
+  ws.on("message", (data) => {
+    if (ws === session.twilioConn) handleTwilioMessage(data);
+  });
+  ws.on("error", () => ws.close());
   ws.on("close", () => {
-    cleanupConnection(session.modelConn);
-    cleanupConnection(session.twilioConn);
-    session.twilioConn = undefined;
-    session.modelConn = undefined;
-    session.streamSid = undefined;
-    session.lastAssistantItem = undefined;
-    session.responseStartTimestamp = undefined;
-    session.latestMediaTimestamp = undefined;
-    if (!session.frontendConn) session = {};
+    if (ws === session.twilioConn) endCall();
   });
 }
 
@@ -39,21 +46,19 @@ export function handleFrontendConnection(ws: WebSocket) {
   cleanupConnection(session.frontendConn);
   session.frontendConn = ws;
 
-  ws.on("message", handleFrontendMessage);
+  ws.on("message", (data) => {
+    if (ws === session.frontendConn) handleFrontendMessage(data);
+  });
+  ws.on("error", () => ws.close());
   ws.on("close", () => {
-    cleanupConnection(session.frontendConn);
+    if (ws !== session.frontendConn) return;
     session.frontendConn = undefined;
+    session.savedConfig = undefined;
     if (!session.twilioConn && !session.modelConn) session = {};
   });
 }
 
-async function handleFunctionCall(item: { name: string; arguments: string }) {
-  console.log("Handling function call:", item);
-  const fnDef = functions.find((f) => f.schema.name === item.name);
-  if (!fnDef) {
-    throw new Error(`No handler found for function: ${item.name}`);
-  }
-
+async function handleFunctionCall(fnDef: FunctionHandler, item: FunctionCallItem) {
   let args: unknown;
   try {
     args = JSON.parse(item.arguments);
@@ -64,7 +69,6 @@ async function handleFunctionCall(item: { name: string; arguments: string }) {
   }
 
   try {
-    console.log("Calling function:", fnDef.schema.name, args);
     const result = await fnDef.handler(args as any);
     return result;
   } catch (err: any) {
@@ -81,192 +85,236 @@ function handleTwilioMessage(data: RawData) {
 
   switch (msg.event) {
     case "start":
+      if (session.streamSid || typeof msg.start?.streamSid !== "string") return;
       session.streamSid = msg.start.streamSid;
       session.latestMediaTimestamp = 0;
-      session.lastAssistantItem = undefined;
-      session.responseStartTimestamp = undefined;
+      // Hold the first caller frames until Realtime acknowledges the codec.
+      session.pendingAudio = [];
       tryConnectModel();
       break;
-    case "media":
-      session.latestMediaTimestamp = msg.media.timestamp;
-      if (isOpen(session.modelConn)) {
-        jsonSend(session.modelConn, {
-          type: "input_audio_buffer.append",
-          audio: msg.media.payload,
-        });
+    case "media": {
+      const timestamp = Number(msg.media?.timestamp);
+      if (!session.streamSid || !Number.isFinite(timestamp) ||
+          typeof msg.media?.payload !== "string") return;
+      session.latestMediaTimestamp = timestamp;
+      if (session.pendingAudio) {
+        // Bound startup buffering to 5 seconds of 20 ms Twilio frames.
+        if (session.pendingAudio.length >= 250) session.pendingAudio.shift();
+        session.pendingAudio.push(msg.media.payload);
+      } else {
+        appendAudio(msg.media.payload);
       }
       break;
+    }
+    case "mark":
+      if (session.playback && msg.mark?.name === session.playback.pendingMark) {
+        session.playback.pendingMark = undefined;
+      }
+      break;
+    case "stop":
     case "close":
-      closeAllConnections();
+      endCall();
       break;
   }
+}
+
+function appendAudio(audio: string) {
+  jsonSend(session.modelConn, { type: "input_audio_buffer.append", audio });
 }
 
 function handleFrontendMessage(data: RawData) {
   const msg = parseMessage(data);
   if (!msg) return;
 
-  if (isOpen(session.modelConn)) {
-    jsonSend(session.modelConn, msg);
-  }
-
   if (msg.type === "session.update") {
-    session.saved_config = msg.session;
+    session.savedConfig = msg.session;
+    updateSession();
+  } else if (
+    msg.type === "conversation.item.create" &&
+    msg.item?.type === "function_call_output" &&
+    typeof msg.item.output === "string" &&
+    session.pendingTools?.get(msg.item.call_id) === "frontend"
+  ) {
+    completeTool(msg.item.call_id, msg.item.output);
   }
+}
+
+function updateSession() {
+  const { voice = "ash", instructions, tools } = session.savedConfig ?? {};
+  jsonSend(session.modelConn, {
+    type: "session.update",
+    session: {
+      type: "realtime",
+      instructions,
+      tools,
+      output_modalities: ["audio"],
+      audio: {
+        input: {
+          format: { type: "audio/pcmu" },
+          transcription: { model: "gpt-transcribe" },
+          turn_detection: { type: "server_vad", interrupt_response: true },
+        },
+        output: {
+          format: { type: "audio/pcmu" },
+          // Voice is fixed after the first response. Save changes for the next call.
+          voice: session.playback || session.interruptedItemId ? undefined : voice,
+        },
+      },
+    },
+  });
 }
 
 function tryConnectModel() {
   if (!session.twilioConn || !session.streamSid || !session.openAIApiKey)
     return;
-  if (isOpen(session.modelConn)) return;
+  if (session.modelConn) return;
 
-  session.modelConn = new WebSocket(
-    "wss://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview-2024-12-17",
+  const model = new WebSocket(
+    "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1",
     {
-      headers: {
-        Authorization: `Bearer ${session.openAIApiKey}`,
-        "OpenAI-Beta": "realtime=v1",
-      },
+      headers: { Authorization: `Bearer ${session.openAIApiKey}` },
     }
   );
-
-  session.modelConn.on("open", () => {
-    const config = session.saved_config || {};
-    jsonSend(session.modelConn, {
-      type: "session.update",
-      session: {
-        modalities: ["text", "audio"],
-        turn_detection: { type: "server_vad" },
-        voice: "ash",
-        input_audio_transcription: { model: "whisper-1" },
-        input_audio_format: "g711_ulaw",
-        output_audio_format: "g711_ulaw",
-        ...config,
-      },
-    });
+  session.modelConn = model;
+  model.on("open", () => {
+    if (model === session.modelConn) updateSession();
   });
-
-  session.modelConn.on("message", handleModelMessage);
-  session.modelConn.on("error", closeModel);
-  session.modelConn.on("close", closeModel);
+  model.on("message", (data) => {
+    if (model === session.modelConn) handleModelMessage(data);
+  });
+  model.on("error", () => model.close());
+  model.on("close", () => {
+    if (model === session.modelConn) endCall();
+  });
 }
 
 function handleModelMessage(data: RawData) {
   const event = parseMessage(data);
   if (!event) return;
 
-  jsonSend(session.frontendConn, event);
+  // The UI needs transcripts and tool events, never the raw call audio.
+  if (event.type !== "response.output_audio.delta") {
+    jsonSend(session.frontendConn, event);
+  }
 
   switch (event.type) {
+    case "error":
+      // A rejected initial configuration leaves the session on the wrong codec.
+      if (session.pendingAudio) endCall();
+      break;
+
+    case "session.updated":
+      session.pendingAudio?.forEach(appendAudio);
+      session.pendingAudio = undefined;
+      break;
+
     case "input_audio_buffer.speech_started":
+      // The caller has started another turn. Late tools must not interrupt it.
+      session.pendingTools = undefined;
       handleTruncation();
       break;
 
-    case "response.audio.delta":
+    case "response.output_audio.delta":
+      if (event.item_id === session.interruptedItemId) break;
       if (session.twilioConn && session.streamSid) {
-        if (session.responseStartTimestamp === undefined) {
-          session.responseStartTimestamp = session.latestMediaTimestamp || 0;
+        if (!session.playback || session.playback.itemId !== event.item_id) {
+          session.playback = {
+            itemId: event.item_id,
+            contentIndex: event.content_index,
+            startTimestamp: session.latestMediaTimestamp ?? 0,
+            bytes: 0,
+          };
         }
-        if (event.item_id) session.lastAssistantItem = event.item_id;
-
+        session.playback.bytes += Buffer.from(event.delta, "base64").length;
+        session.playback.pendingMark = event.event_id;
         jsonSend(session.twilioConn, {
           event: "media",
           streamSid: session.streamSid,
           media: { payload: event.delta },
         });
-
         jsonSend(session.twilioConn, {
           event: "mark",
           streamSid: session.streamSid,
+          mark: { name: event.event_id },
         });
       }
       break;
 
-    case "response.output_item.done": {
-      const { item } = event;
-      if (item.type === "function_call") {
-        handleFunctionCall(item)
-          .then((output) => {
-            if (session.modelConn) {
-              jsonSend(session.modelConn, {
-                type: "conversation.item.create",
-                item: {
-                  type: "function_call_output",
-                  call_id: item.call_id,
-                  output: JSON.stringify(output),
-                },
-              });
-              jsonSend(session.modelConn, { type: "response.create" });
-            }
-          })
-          .catch((err) => {
-            console.error("Error handling function call:", err);
-          });
+    case "response.done":
+      if (event.response.status === "completed") {
+        respondToTools(event.response.output ?? []);
       }
       break;
+  }
+}
+
+type ResponseItem = {
+  type: string;
+  status?: string;
+} & Partial<FunctionCallItem>;
+
+function respondToTools(items: ResponseItem[]) {
+  const pending = new Map<string, "backend" | "frontend">();
+  session.pendingTools = pending;
+  for (const item of items) {
+    if (
+      item.type !== "function_call" || item.status !== "completed" ||
+      typeof item.name !== "string" || typeof item.arguments !== "string" ||
+      typeof item.call_id !== "string" || pending.has(item.call_id)
+    ) continue;
+    const callId = item.call_id;
+    const tool = functions.find((fn) => fn.schema.name === item.name);
+    pending.set(callId, tool ? "backend" : "frontend");
+    if (tool) {
+      void handleFunctionCall(tool, { name: item.name, arguments: item.arguments })
+        .then((output) => {
+          if (session.pendingTools === pending) completeTool(callId, output);
+        });
     }
   }
 }
 
+function completeTool(callId: string, output: string) {
+  const pending = session.pendingTools;
+  if (!pending?.delete(callId)) return;
+  jsonSend(session.modelConn, {
+    type: "conversation.item.create",
+    item: { type: "function_call_output", call_id: callId, output },
+  });
+  // A single response can contain both backend tools and manual tools.
+  if (!pending.size) jsonSend(session.modelConn, { type: "response.create" });
+}
+
 function handleTruncation() {
-  if (
-    !session.lastAssistantItem ||
-    session.responseStartTimestamp === undefined
-  )
-    return;
+  const playback = session.playback;
+  if (!playback) return;
 
-  const elapsedMs =
-    (session.latestMediaTimestamp || 0) - (session.responseStartTimestamp || 0);
-  const audio_end_ms = elapsedMs > 0 ? elapsedMs : 0;
+  session.interruptedItemId = playback.itemId;
+  session.playback = undefined;
+  // Acknowledged marks mean Twilio has finished playing this audio.
+  if (!playback.pendingMark) return;
+  jsonSend(session.twilioConn, { event: "clear", streamSid: session.streamSid });
 
-  if (isOpen(session.modelConn)) {
-    jsonSend(session.modelConn, {
-      type: "conversation.item.truncate",
-      item_id: session.lastAssistantItem,
-      content_index: 0,
-      audio_end_ms,
-    });
-  }
-
-  if (session.twilioConn && session.streamSid) {
-    jsonSend(session.twilioConn, {
-      event: "clear",
-      streamSid: session.streamSid,
-    });
-  }
-
-  session.lastAssistantItem = undefined;
-  session.responseStartTimestamp = undefined;
+  // Server VAD cancels generation. Truncate unplayed audio in conversation
+  // history, capped at the duration sent (8 kHz mono PCMU, 8 bytes per ms).
+  const elapsedMs = (session.latestMediaTimestamp ?? 0) - playback.startTimestamp;
+  jsonSend(session.modelConn, {
+    type: "conversation.item.truncate",
+    item_id: playback.itemId,
+    content_index: playback.contentIndex,
+    audio_end_ms: Math.max(0, Math.min(elapsedMs, Math.floor(playback.bytes / 8))),
+  });
 }
 
-function closeModel() {
-  cleanupConnection(session.modelConn);
-  session.modelConn = undefined;
-  if (!session.twilioConn && !session.frontendConn) session = {};
-}
-
-function closeAllConnections() {
-  if (session.twilioConn) {
-    session.twilioConn.close();
-    session.twilioConn = undefined;
-  }
-  if (session.modelConn) {
-    session.modelConn.close();
-    session.modelConn = undefined;
-  }
-  if (session.frontendConn) {
-    session.frontendConn.close();
-    session.frontendConn = undefined;
-  }
-  session.streamSid = undefined;
-  session.lastAssistantItem = undefined;
-  session.responseStartTimestamp = undefined;
-  session.latestMediaTimestamp = undefined;
-  session.saved_config = undefined;
+function endCall() {
+  const { twilioConn, modelConn, frontendConn, savedConfig } = session;
+  session = { frontendConn, savedConfig };
+  cleanupConnection(twilioConn);
+  cleanupConnection(modelConn);
 }
 
 function cleanupConnection(ws?: WebSocket) {
-  if (isOpen(ws)) ws.close();
+  if (ws && ws.readyState <= WebSocket.OPEN) ws.close();
 }
 
 function parseMessage(data: RawData): any {
