@@ -159,8 +159,14 @@ export default function handleRealtimeEvent(
         status: "completed",
       });
       break;
-    case "bridge.interrupted":
     case "conversation.item.truncated":
+      // A late provider acknowledgement must not insert an unheard reply
+      // into a newer turn. The bridge marks queued audio at interruption time.
+      setItems(prev => prev.map(item => item.id === ev.item_id
+        ? { ...item, status: "cancelled", content: [] }
+        : item));
+      break;
+    case "bridge.interrupted":
       // The service cannot align words to a cut within an audio item.
       upsert(ev.item_id, { type: "message", role: "assistant", status: "cancelled", content: [] });
       break;

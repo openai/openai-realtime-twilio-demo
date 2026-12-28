@@ -911,3 +911,13 @@ test("an output limit preserves spoken text until a real playback interruption",
   assert.equal(items[0].status, "cancelled");
   assert.deepEqual(items[0].content, []);
 });
+
+test("late truncation confirmations do not invent a reply after the next caller turn", () => {
+  let items = [];
+  const receive = ev => handleRealtimeEvent(ev, update => { items = update(items); });
+  receive({ type: "input_audio_buffer.committed", item_id: "a" });
+  receive({ ...speech, item_id: "b" });
+  receive({ type: "conversation.item.truncated", item_id: "unheard" });
+  receive({ type: "input_audio_buffer.committed", item_id: "b", previous_item_id: "unheard" });
+  assert.deepEqual(items.map(item => item.id), ["a", "b"]);
+});
