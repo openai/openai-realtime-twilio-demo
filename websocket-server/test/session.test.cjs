@@ -458,6 +458,8 @@ for (const fault of [
   "output",
   "transcriber",
   "text-only",
+  "no-modalities",
+  "no-interrupt",
   "vad",
   "missing",
   "overflow",
@@ -472,6 +474,12 @@ for (const fault of [
       case "input":
       case "output":
         session.audio[fault].format.type = "audio/pcm";
+        break;
+      case "no-modalities":
+        delete session.output_modalities;
+        break;
+      case "no-interrupt":
+        delete session.audio.input.turn_detection.interrupt_response;
         break;
       case "text-only":
         session.output_modalities = ["text"];
@@ -680,7 +688,10 @@ test("VAD before first audio drops a late preamble, transcript and tool completi
   frontend.receive(answer);
   assert.equal(phone.sent.length, 0);
   assert.equal(frontend.sent.length, before);
-  assert.equal(model.sent.length, 2);
+  model.receive({ ...delta, response_id: "old" });
+  assert.deepEqual(model.sent.slice(2), [{
+    type: "conversation.item.truncate", item_id: "reply", content_index: 0, audio_end_ms: 0,
+  }]);
 });
 
 test("repeated barge-ins preserve the acknowledged FIFO prefix over 500 different schedules", () => {
@@ -727,7 +738,8 @@ test("speech while a continuation is in flight cancels that response by ID only"
   model.receive({ ...delta, response_id: "late" });
   model.receive(done("late", [{ ...manual, call_id: "stale" }]));
   assert.equal(phone.sent.length, 0);
-  assert.deepEqual(model.sent.at(-1), { type: "response.cancel", response_id: "late" });
+  assert.deepEqual(model.sent.at(-2), { type: "response.cancel", response_id: "late" });
+  assert.equal(model.sent.at(-1).audio_end_ms, 0);
   model.receive({ type: "response.created", response: { id: "new" } });
   model.receive({ ...delta, response_id: "new", item_id: "fresh" });
   assert.equal(phone.sent.length, 2);
@@ -756,4 +768,51 @@ test("a rejected edit cannot drop a newer queued save", (t) => {
   assert.equal(model.sent.at(-1).session.audio.output.voice, "ash");
   accept(model);
   assert.deepEqual(frontend.sent.at(-1).config, corrected);
+});
+
+test("an interrupted reply with an acknowledged prefix truncates a later delta just once", (t) => {
+  const { phone, model } = connect(t);
+  accept(model);
+  const part = { ...delta, response_id: "r" };
+  model.receive(part);
+  phone.receive(mark("1"));
+  model.receive(speech);
+  assert.equal(model.sent.length, 2);
+  model.receive(part);
+  model.receive(part);
+  assert.deepEqual(model.sent.slice(2), [{
+    type: "conversation.item.truncate", item_id: "reply", content_index: 0, audio_end_ms: 20,
+  }]);
+  assert.equal(phone.sent.length, 2);
+});
+
+test("hangup preserves played rows and retires pending or transcript-only replies", (t) => {
+  const { model, phone, frontend } = connect(t);
+  accept(model);
+  const transcript = (id) => model.receive({
+    type: "response.output_audio_transcript.done", item_id: id, response_id: id, transcript: id,
+  });
+  for (const id of ["played", "queued", "text"]) {
+    transcript(id);
+    if (id !== "text") model.receive({ ...delta, response_id: id, item_id: id });
+    if (id === "played") phone.receive(mark("1"));
+  }
+  phone.receive({ event: "stop" });
+  let items = [];
+  for (const ev of frontend.sent) {
+    handleRealtimeEvent(ev, update => { items = typeof update === "function" ? update(items) : update; });
+  }
+  assert.deepEqual(items.map(item => item.status), ["completed", "cancelled", "cancelled"]);
+});
+
+test("malformed timestamps cannot throw and provider errors are sanitized", t => {
+  const { model, frontend, phone } = connect(t);
+  accept(model);
+  for (const bad of [null, [], true, { toString: null }, "", " ", "-1"]) phone.receive(media(bad));
+  assert.equal(model.sent.length, 2);
+  model.receive({ type: "response.done", response: {
+    id: "r", status: "failed", status_details: { error: { message: "sensitive" } },
+  }});
+  assert.equal(frontend.sent.at(-2).type, "error");
+  assert.ok(!JSON.stringify(frontend.sent).includes("sensitive"));
 });

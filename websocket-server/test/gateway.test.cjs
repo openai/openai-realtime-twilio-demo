@@ -58,3 +58,16 @@ test("the panel rejects unknown origins, tunnel hosts and direct call upgrades",
   assert.equal((await fetch(tools, { headers: { origin } })).status, 403);
   assert.equal((await fetch(tools, { headers: { origin: local } })).status, 200);
 });
+
+test("phone number management requires a local host and same-origin JSON writes", () => {
+  const { localPanelRequest } = require("../../webapp/lib/local-panel-request");
+  const allowed = (method, headers) => localPanelRequest(new Request(local, { method, headers }));
+  const host = "localhost:3000";
+  const headers = { host, origin: local, "content-type": "application/json" };
+  assert.ok(allowed("GET", { host }));
+  assert.ok(allowed("POST", headers));
+  assert.ok(!allowed("GET", { host: "example.invalid" }));
+  assert.ok(!allowed("POST", { ...headers, origin }));
+  assert.ok(!allowed("POST", { ...headers, "content-type": "text/plain" }));
+  assert.ok(!allowed("POST", { host, "content-type": "application/json" }));
+});

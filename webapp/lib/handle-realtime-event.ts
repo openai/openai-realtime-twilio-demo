@@ -58,7 +58,7 @@ export default function handleRealtimeEvent(
     case "bridge.cancelled":
       setItems((prev) =>
         prev.map((item) =>
-          item.response_id === ev.response_id && item.status === "running"
+          item.response_id === ev.response_id && !ev.played?.includes(item.id)
             ? { ...item, status: "cancelled", content: [] }
             : item
         )

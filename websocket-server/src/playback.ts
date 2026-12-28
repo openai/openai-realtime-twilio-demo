@@ -13,7 +13,8 @@ export class Playback {
   private parts = new Map<string, Part>();
   private marks = new Map<string, { part: Part; end: number }>();
   private serial = 0;
-  private retired = new Set<string>();
+  // A number is the last acknowledged offset. Null means a truncate was sent.
+  private retired = new Map<string, number | null>();
   started = false;
 
   append(
@@ -22,9 +23,9 @@ export class Playback {
     audio: Buffer,
     send: (payload: string, mark: string) => void
   ) {
-    if (this.retired.has(itemId)) return;
     this.started = true;
     const key = JSON.stringify([itemId, contentIndex]);
+    if (this.retired.has(key)) return;
     const part = this.parts.get(key) ?? { itemId, contentIndex, sent: 0, played: 0 };
     this.parts.set(key, part);
     for (let i = 0; i < audio.length; i += CHUNK_BYTES) {
@@ -46,13 +47,27 @@ export class Playback {
     }
   }
 
+  fullyPlayed() {
+    return [...this.parts.values()].filter(p => p.played === p.sent).map(p => p.itemId);
+  }
+
+  // VAD can win the race with the first delta, or arrive between two
+  // deltas with all audio so far acknowledged. Truncate once in either case.
+  lateOffset(itemId: string, contentIndex: number) {
+    this.started = true;
+    const key = JSON.stringify([itemId, contentIndex]);
+    const offset = this.retired.get(key);
+    this.retired.set(key, null);
+    return offset === undefined ? 0 : offset;
+  }
+
   interrupt() {
     // Twilio also echoes pending marks on clear. Invalidate them first so
     // those echoes can never count as audio heard by the caller.
     this.marks.clear();
     const unheard = [];
-    for (const part of this.parts.values()) {
-      this.retired.add(part.itemId);
+    for (const [key, part] of this.parts) {
+      this.retired.set(key, part.played < part.sent ? null : part.played);
       if (part.played < part.sent) unheard.push(part);
     }
     this.parts.clear();

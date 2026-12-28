@@ -103,6 +103,7 @@ class Call {
   private playback = new Playback();
   private active = new Set<string>();
   private finished = new Set<string>();
+  private interrupted = new Set<string>();
   private turn = 0;
   readonly tools = new Tools(
     (event) => send(this.model, event),
@@ -134,6 +135,7 @@ class Call {
     current = undefined;
     clearTimeout(this.timer);
     this.tools.cancel();
+    this.interrupt(true);
     close(this.phone);
     close(this.model);
     send(frontend, { type: "bridge.ended", error });
@@ -159,7 +161,10 @@ class Call {
         break;
       }
       case "media": {
-        if (!this.sid || !Number.isFinite(Number(msg.media?.timestamp))) return;
+        const timestamp = msg.media?.timestamp;
+        if (!this.sid || (typeof timestamp !== "number" &&
+            (typeof timestamp !== "string" || !timestamp.trim())) ||
+            !Number.isFinite(Number(timestamp)) || Number(timestamp) < 0) return;
         const payload = msg.media?.payload;
         const bytes = decode(payload);
         if (!bytes) return this.end("Invalid phone audio");
@@ -234,13 +239,13 @@ class Call {
     const { input, output } = session?.audio ?? {};
     if (
       session?.type !== "realtime" ||
-      (session.output_modalities !== undefined &&
-        (!Array.isArray(session.output_modalities) || !session.output_modalities.includes("audio"))) ||
+      !Array.isArray(session.output_modalities) ||
+      !session.output_modalities.includes("audio") ||
       input?.format?.type !== "audio/pcmu" ||
       output?.format?.type !== "audio/pcmu" ||
       input?.transcription?.model !== "gpt-transcribe" ||
       input?.turn_detection?.type !== "server_vad" ||
-      input.turn_detection.interrupt_response === false ||
+      input.turn_detection.interrupt_response !== true ||
       input.turn_detection.create_response === false
     ) {
       return this.end("Realtime did not accept the required audio settings");
@@ -283,6 +288,7 @@ class Call {
         const turn = response.metadata?.bridge_turn;
         if (turn !== undefined && turn !== String(this.turn)) {
           this.finished.add(response.id);
+          this.interrupted.add(response.id);
           send(this.model, { type: "response.cancel", response_id: response.id });
           return;
         }
@@ -297,15 +303,17 @@ class Call {
       case "input_audio_buffer.speech_started":
         this.turn++;
         this.tools.cancel();
-        for (const id of this.active) {
-          this.finished.add(id);
-          send(frontend, { type: "bridge.cancelled", response_id: id });
-        }
-        this.active.clear();
         this.interrupt();
         break;
       case "response.output_audio.delta": {
-        if (this.finished.has(event.response_id)) return;
+        if (this.finished.has(event.response_id)) {
+          if (this.interrupted.has(event.response_id) && event.item_id &&
+              Number.isInteger(event.content_index)) {
+            const offset = this.playback.lateOffset(event.item_id, event.content_index);
+            if (offset !== null) this.truncate(event.item_id, event.content_index, offset);
+          }
+          return;
+        }
         const audio = decode(event.delta);
         if (this.pending || !audio || !event.item_id || !Number.isInteger(event.content_index)) {
           return this.end("Unexpected Realtime audio");
@@ -324,6 +332,11 @@ class Call {
           this.finished.add(response.id);
           this.active.delete(response.id);
         }
+        if (response.status === "failed") {
+          send(frontend, { type: "error", error: { message: "Realtime response failed. Try another turn." } });
+          send(frontend, { type: "response.done", response: { status: "failed", id: response.id } });
+          return;
+        }
         if (response.status === "completed" && Array.isArray(response.output)) {
           this.tools.start(response.output);
           send(frontend, { ...event, manual: this.tools.manual.map((item) => item.call_id) });
@@ -338,20 +351,30 @@ class Call {
     send(frontend, event);
   }
 
-  private interrupt() {
+  private truncate(itemId: string, contentIndex: number, played: number) {
+    send(this.model, {
+      type: "conversation.item.truncate",
+      item_id: itemId,
+      content_index: contentIndex,
+      audio_end_ms: Math.floor(played / 8),
+    });
+  }
+
+  private interrupt(ending = false) {
+    const played = this.playback.fullyPlayed();
     const parts = this.playback.interrupt();
-    if (!parts.length) return;
-    send(this.phone, { event: "clear", streamSid: this.sid });
-    // Server VAD cancels generation. Only count acknowledged audio, never
-    // the caller's inbound clock or the amount already generated.
+    if (parts.length && !ending) {
+      send(this.phone, { event: "clear", streamSid: this.sid });
+    }
+    for (const id of this.active) {
+      this.finished.add(id);
+      this.interrupted.add(id);
+      send(frontend, { type: "bridge.cancelled", response_id: id, played });
+    }
+    this.active.clear();
     for (const part of parts) {
-      const event = {
-        item_id: part.itemId,
-        content_index: part.contentIndex,
-        audio_end_ms: Math.floor(part.played / 8),
-      };
-      send(this.model, { type: "conversation.item.truncate", ...event });
-      send(frontend, { type: "bridge.interrupted", ...event });
+      if (!ending) this.truncate(part.itemId, part.contentIndex, part.played);
+      send(frontend, { type: "bridge.interrupted", item_id: part.itemId });
     }
   }
 }

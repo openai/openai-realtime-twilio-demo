@@ -1,8 +1,10 @@
+import { localPanelRequest } from "@/lib/local-panel-request";
 import twilioClient from "@/lib/twilio";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: Request) {
+  if (!localPanelRequest(req)) return new Response(null, { status: 403 });
   if (!twilioClient) {
     return Response.json(
       { error: "Twilio client not initialized" },
@@ -17,6 +19,7 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  if (!localPanelRequest(req)) return new Response(null, { status: 403 });
   if (!twilioClient) {
     return Response.json(
       { error: "Twilio client not initialized" },

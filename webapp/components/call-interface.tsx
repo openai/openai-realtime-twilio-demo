@@ -96,7 +96,7 @@ const CallInterface = ({ demo = false }: { demo?: boolean }) => {
       <div className="flex-grow p-4 min-h-0 flex flex-col">
         <div className="grid grid-cols-12 gap-4 h-full">
           <div className="col-span-3 flex flex-col h-full overflow-hidden">
-            {saved && (
+            {saved && ws && (
               <SessionConfigurationPanel
                 address={address}
                 saved={saved}
