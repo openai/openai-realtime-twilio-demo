@@ -1,15 +1,19 @@
 export type Item = {
   id: string;
-  object: string; // e.g. "realtime.item"
+  object: string;
+  response_id?: string;
+  previous_item_id?: string | null;
+  manual?: boolean;
   type: "message" | "function_call" | "function_call_output";
   timestamp?: string;
-  status?: "running" | "completed";
+  status?: "running" | "completed" | "cancelled" | "incomplete";
   // For "message" items
   role?: "system" | "user" | "assistant" | "tool";
   content?: { type: string; text: string }[];
   // For "function_call" items
   name?: string;
   call_id?: string;
+  arguments?: string;
   params?: Record<string, any>;
   // For "function_call_output" items
   output?: string;
@@ -19,6 +23,7 @@ export interface PhoneNumber {
   sid: string;
   friendlyName: string;
   voiceUrl?: string;
+  voiceMethod?: string;
 }
 
 export type FunctionCall = {

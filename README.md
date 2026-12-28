@@ -4,21 +4,32 @@ Combine OpenAI's Realtime API and Twilio's phone calling capability to build an 
 
 <img width="1728" alt="Screenshot 2024-12-18 at 4 59 30 PM" src="https://github.com/user-attachments/assets/d3c8dcce-b339-410c-85ca-864a8e0fc326" />
 
-## Quick Setup
+## Try it offline first
 
-Open three terminal windows:
+Use Node.js 22 or later. Run each block in a separate terminal from the repository root.
 
-| Terminal | Purpose                       | Quick Reference (see below for more) |
-| -------- | ----------------------------- | ------------------------------------ |
-| 1        | To run the `webapp`           | `npm run dev`                        |
-| 2        | To run the `websocket-server` | `npm run dev`                        |
-| 3        | To run `ngrok`                | `ngrok http 8081`                    |
+```sh
+cd websocket-server
+npm ci
+npm test
+npm run demo
+```
 
-Make sure all vars in `webapp/.env` and `websocket-server/.env` are set correctly. See [full setup](#full-setup) section for more.
+```sh
+cd webapp
+npm ci
+npm run dev -- --hostname 127.0.0.1
+```
+
+Open [the offline demo](http://127.0.0.1:3000/?demo=1). Click **Start**, then **Interrupt** within five seconds. Click **Tool**, submit a time in the function panel and click **End**. Save a different voice and reload to check that the settings survive a reconnect.
+
+The simulator uses the real bridge with scripted peers, silent PCMU frames and a mock reservation lookup on loopback port 8083. No phone, account, microphone, tunnel or API key is needed. You won't hear speech. These checks exercise event handling and playback accounting. Call quality, latency and billing still need validation with a real integration.
 
 ## Overview
 
-This repo implements a phone calling assistant with the Realtime API and Twilio, and had two main parts: the `webapp`, and the `websocket-server`.
+The demo connects Twilio to `gpt-realtime-2.1` over a [Realtime WebSocket](https://developers.openai.com/api/docs/guides/voice-websockets?api=realtime). It forwards 8 kHz mono G.711 μ-law audio (`audio/pcmu`) in both directions. Server voice activity detection commits caller turns for [`gpt-transcribe`](https://developers.openai.com/api/reference/resources/realtime/client-events#session.update) and interrupts assistant playback when the caller starts speaking. Set the voice before the first assistant reply. Later voice changes apply to the next call.
+
+The demo has two parts.
 
 1. `webapp`: NextJS app to serve as a frontend for call configuration and transcripts
 2. `websocket-server`: Express backend that handles connection from Twilio, connects it to the Realtime API, and forwards messages to the frontend
@@ -39,7 +50,9 @@ Twilio uses TwiML (a form of XML) to specify how to handle a phone call. When a 
 </Response>
 ```
 
-We use `ngrok` to make our server reachable by Twilio.
+The live demo supports one call and one local operator. A second call is rejected while the first is active. The latest browser tab controls the panel. Saved settings live in the bridge process and reset when it restarts. A panel reconnect clears the displayed transcript and drafts to avoid mixing callers, then restores pending caller rows and manual tools.
+
+Audio waits up to five seconds for the server to confirm the required session configuration. The bridge stops the call if the buffer fills or setup fails. Each outbound media chunk covers at most 40 ms. On interruption, the bridge clears queued audio and retains only the duration confirmed by [Twilio playback marks](https://www.twilio.com/docs/voice/media-streams/websocket-messages). This conservative estimate can omit audio played before a delayed acknowledgement. A transcript marked interrupted cannot be aligned exactly to the words heard.
 
 ### Life of a phone call
 
@@ -47,12 +60,12 @@ Setup
 
 1. We run ngrok to make our server reachable by Twilio
 1. We set the Twilio webhook to our ngrok address
-1. Frontend connects to the backend (`wss://[your_backend]/logs`), ready for a call
+1. Frontend connects to the private control socket (`ws://127.0.0.1:8082/logs`), ready for a call
 
 Call
 
 1. Call is placed to Twilio-managed number
-1. Twilio queries the webhook (`http://[your_backend]/twiml`) for TwiML instructions
+1. Twilio sends a signed POST to the webhook (`https://[your_backend]/twiml`) for TwiML instructions
 1. Twilio opens a bi-directional stream to the backend (`wss://[your_backend]/call`)
 1. The backend connects to the Realtime API, and starts forwarding messages:
    - between Twilio and the Realtime API
@@ -60,50 +73,16 @@ Call
 
 ### Function Calling
 
-This demo mocks out function calls so you can provide sample responses. In reality you could handle the function call, execute some code, and then supply the response back to the model.
+The server runs the weather tool and accepts manual replies for custom functions in the panel. It requests one follow-up response after all tools in a turn have returned. Unanswered tools time out after 30 seconds. If the caller interrupts, outstanding replies for that turn are discarded.
 
-## Full Setup
+## Live setup
 
-1. Make sure your [auth & env](#detailed-auth--env) is configured correctly.
+Live calls use paid services. Use a dedicated development account and a number you control. This example is intended for local development.
 
-2. Run webapp.
+1. Install dependencies in both packages as above. Copy each package’s `.env.example` to `.env`.
+2. In `webapp/.env`, set `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`. In `websocket-server/.env`, set `OPENAI_API_KEY` and the same `TWILIO_AUTH_TOKEN` for [Twilio signature validation](https://www.twilio.com/docs/voice/media-streams#communicate-with-twilios-media-servers).
+3. Run `ngrok http 127.0.0.1:8081` and set `PUBLIC_URL` in `websocket-server/.env` to the exact public HTTPS origin, such as `https://example.ngrok.app`. Restart the bridge when the origin changes. Only tunnel port 8081. Keep the Next.js app, control panel and simulator private.
+4. Run `npm run dev` in `websocket-server` and `npm run dev -- --hostname 127.0.0.1` in `webapp`. Open [the live setup checklist](http://127.0.0.1:3000/). Configure the number to send a POST to `PUBLIC_URL/twiml`. The **Update Webhook** button changes the selected number's incoming call routing.
+5. Save settings before calling. Verify caller and assistant transcripts, interruption during playback, manual and backend tools, and clean hangup. Measure time to first audio, interruption latency and [audio and transcription costs](https://developers.openai.com/api/docs/guides/realtime-costs) separately.
 
-```shell
-cd webapp
-npm install
-npm run dev
-```
-
-3. Run websocket server.
-
-```shell
-cd websocket-server
-npm install
-npm run dev
-```
-
-## Detailed Auth & Env
-
-### OpenAI & Twilio
-
-Set your credentials in `webapp/.env` and `websocket-server` - see `webapp/.env.example` and `websocket-server.env.example` for reference.
-
-### Ngrok
-
-Twilio needs to be able to reach your websocket server. If you're running it locally, your ports are inaccessible by default. [ngrok](https://ngrok.com/) can make them temporarily accessible.
-
-We have set the `websocket-server` to run on port `8081` by default, so that is the port we will be forwarding.
-
-```shell
-ngrok http 8081
-```
-
-Make note of the `Forwarding` URL. (e.g. `https://54c5-35-170-32-42.ngrok-free.app`)
-
-### Websocket URL
-
-Your server should now be accessible at the `Forwarding` URL when run, so set the `PUBLIC_URL` in `websocket-server/.env`. See `websocket-server/.env.example` for reference.
-
-# Additional Notes
-
-This repo isn't polished, and the security practices leave some to be desired. Please only use this as reference, and make sure to audit your app with security and engineering before deploying!
+For deployment, add operator authentication and authorization, rate limits, per-call isolation and a privacy review. The loopback control panel assumes a trusted machine.

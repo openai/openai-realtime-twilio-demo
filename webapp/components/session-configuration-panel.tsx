@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -10,68 +10,46 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
-import { Plus, Edit, Trash, Check, AlertCircle } from "lucide-react";
+import { Plus, Edit, Trash, Check } from "lucide-react";
 import { toolTemplates } from "@/lib/tool-templates";
 import { ToolConfigurationDialog } from "./tool-configuration-dialog";
 import { BackendTag } from "./backend-tag";
 import { useBackendTools } from "@/lib/use-backend-tools";
 
+export type Config = { instructions?: string; voice?: string; tools?: object[] };
+
 interface SessionConfigurationPanelProps {
-  callStatus: string;
-  onSave: (config: any) => void;
+  address: string;
+  saved: Config;
+  connected: boolean;
+  onSave: (config: Config) => void;
 }
 
 const SessionConfigurationPanel: React.FC<SessionConfigurationPanelProps> = ({
-  callStatus,
+  address,
+  saved,
+  connected,
   onSave,
 }) => {
   const [instructions, setInstructions] = useState(
-    "You are a helpful assistant in a phone call."
+    saved.instructions ?? "You are a helpful assistant in a phone call."
   );
-  const [voice, setVoice] = useState("ash");
-  const [tools, setTools] = useState<string[]>([]);
+  const [voice, setVoice] = useState(saved.voice ?? "ash");
+  const [tools, setTools] = useState<string[]>(
+    () => saved.tools?.map((t) => JSON.stringify(t)) ?? []
+  );
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editingSchemaStr, setEditingSchemaStr] = useState("");
   const [isJsonValid, setIsJsonValid] = useState(true);
   const [openDialog, setOpenDialog] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState("");
-  const [saveStatus, setSaveStatus] = useState<
-    "idle" | "saving" | "saved" | "error"
-  >("idle");
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
-
-  // Custom hook to fetch backend tools every 3 seconds
-  const backendTools = useBackendTools("http://localhost:8081/tools", 3000);
-
-  // Track changes to determine if there are unsaved modifications
-  useEffect(() => {
-    setHasUnsavedChanges(true);
-  }, [instructions, voice, tools]);
-
-  // Reset save status after a delay when saved
-  useEffect(() => {
-    if (saveStatus === "saved") {
-      const timer = setTimeout(() => {
-        setSaveStatus("idle");
-      }, 3000);
-      return () => clearTimeout(timer);
-    }
-  }, [saveStatus]);
-
-  const handleSave = async () => {
-    setSaveStatus("saving");
-    try {
-      await onSave({
-        instructions,
-        voice,
-        tools: tools.map((tool) => JSON.parse(tool)),
-      });
-      setSaveStatus("saved");
-      setHasUnsavedChanges(false);
-    } catch (error) {
-      setSaveStatus("error");
-    }
-  };
+  const backendTools = useBackendTools(`http://${address}/tools`, 3000);
+  const hasUnsavedChanges =
+    instructions !== saved.instructions ||
+    voice !== saved.voice ||
+    JSON.stringify(tools.map((tool) => JSON.parse(tool))) !== JSON.stringify(saved.tools);
+  const handleSave = () =>
+    onSave({ instructions, voice, tools: tools.map((tool) => JSON.parse(tool)) });
 
   const handleAddTool = () => {
     setEditingIndex(null);
@@ -116,8 +94,7 @@ const SessionConfigurationPanel: React.FC<SessionConfigurationPanelProps> = ({
 
     // Determine if the selected template is from local or backend
     let templateObj =
-      toolTemplates.find((t) => t.name === val) ||
-      backendTools.find((t: any) => t.name === val);
+      toolTemplates.find((t) => t.name === val) || backendTools.find((t: any) => t.name === val);
 
     if (templateObj) {
       setEditingSchemaStr(JSON.stringify(templateObj, null, 2));
@@ -152,15 +129,10 @@ const SessionConfigurationPanel: React.FC<SessionConfigurationPanelProps> = ({
     <Card className="flex flex-col h-full w-full mx-auto">
       <CardHeader className="pb-0 px-4 sm:px-6">
         <div className="flex items-center justify-between">
-          <CardTitle className="text-base font-semibold">
-            Session Configuration
-          </CardTitle>
+          <CardTitle className="text-base font-semibold">Session Configuration</CardTitle>
           <div className="flex items-center gap-2">
-            {saveStatus === "error" ? (
-              <span className="text-xs text-red-500 flex items-center gap-1">
-                <AlertCircle className="h-3 w-3" />
-                Save failed
-              </span>
+            {!connected ? (
+              <span className="text-sm text-muted-foreground">Offline</span>
             ) : hasUnsavedChanges ? (
               <span className="text-xs text-muted-foreground">Not saved</span>
             ) : (
@@ -176,9 +148,7 @@ const SessionConfigurationPanel: React.FC<SessionConfigurationPanelProps> = ({
         <ScrollArea className="h-full">
           <div className="space-y-4 sm:space-y-6 m-1">
             <div className="space-y-2">
-              <label className="text-sm font-medium leading-none">
-                Instructions
-              </label>
+              <label className="text-sm font-medium leading-none">Instructions</label>
               <Textarea
                 placeholder="Enter instructions"
                 className="min-h-[100px] resize-none"
@@ -239,11 +209,7 @@ const SessionConfigurationPanel: React.FC<SessionConfigurationPanelProps> = ({
                     </div>
                   );
                 })}
-                <Button
-                  variant="outline"
-                  className="w-full"
-                  onClick={handleAddTool}
-                >
+                <Button variant="outline" className="w-full" onClick={handleAddTool}>
                   <Plus className="h-4 w-4 mr-2" />
                   Add Tool
                 </Button>
@@ -253,20 +219,9 @@ const SessionConfigurationPanel: React.FC<SessionConfigurationPanelProps> = ({
             <Button
               className="w-full mt-4"
               onClick={handleSave}
-              disabled={saveStatus === "saving" || !hasUnsavedChanges}
+              disabled={!connected || !hasUnsavedChanges}
             >
-              {saveStatus === "saving" ? (
-                "Saving..."
-              ) : saveStatus === "saved" ? (
-                <span className="flex items-center">
-                  Saved Successfully
-                  <Check className="ml-2 h-4 w-4" />
-                </span>
-              ) : saveStatus === "error" ? (
-                "Error Saving"
-              ) : (
-                "Save Configuration"
-              )}
+              Save Configuration
             </Button>
           </div>
         </ScrollArea>

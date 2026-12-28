@@ -1,13 +1,3 @@
-import { WebSocket } from "ws";
-
-export interface Session {
-  twilioConn?: WebSocket;
-  frontendConn?: WebSocket;
-  modelConn?: WebSocket;
-  config?: any;
-  streamSid?: string;
-}
-
 export interface FunctionCallItem {
   name: string;
   arguments: string;
@@ -27,5 +17,5 @@ export interface FunctionSchema {
 
 export interface FunctionHandler {
   schema: FunctionSchema;
-  handler: (args: any) => Promise<string>;
+  handler: (args: any, signal: AbortSignal) => Promise<string>;
 }

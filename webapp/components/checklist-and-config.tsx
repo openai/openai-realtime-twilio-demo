@@ -11,6 +11,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Circle, CheckCircle, Loader2 } from "lucide-react";
+import { webhookReady } from "@/lib/twilio-webhook";
 import { PhoneNumber } from "@/components/types";
 import {
   Select,
@@ -34,22 +35,27 @@ export default function ChecklistAndConfig({
   const [hasCredentials, setHasCredentials] = useState(false);
   const [phoneNumbers, setPhoneNumbers] = useState<PhoneNumber[]>([]);
   const [currentNumberSid, setCurrentNumberSid] = useState("");
-  const [currentVoiceUrl, setCurrentVoiceUrl] = useState("");
+  // Only the fetched record for this SID can confirm routing, even when the
+  // operator selects a different number with an update still in flight.
+  const currentNumber = phoneNumbers.find((phone) => phone.sid === currentNumberSid);
+  const currentVoiceUrl = currentNumber?.voiceUrl ?? "";
 
   const [publicUrl, setPublicUrl] = useState("");
   const [localServerUp, setLocalServerUp] = useState(false);
-  const [publicUrlAccessible, setPublicUrlAccessible] = useState(false);
+  const [checkedUrl, setCheckedUrl] = useState("");
+  const publicUrlAccessible = !!publicUrl && checkedUrl === publicUrl;
 
-  const [allChecksPassed, setAllChecksPassed] = useState(false);
   const [webhookLoading, setWebhookLoading] = useState(false);
   const [ngrokLoading, setNgrokLoading] = useState(false);
 
   const appendedTwimlUrl = publicUrl ? `${publicUrl}/twiml` : "";
-  const isWebhookMismatch =
-    appendedTwimlUrl && currentVoiceUrl && appendedTwimlUrl !== currentVoiceUrl;
+  const isWebhookReady = webhookReady(appendedTwimlUrl, currentVoiceUrl, currentNumber?.voiceMethod ?? "");
 
   useEffect(() => {
+    // The numbers route queries Twilio on every request. Only poll during setup.
+    if (ready) return;
     let polling = true;
+    let timer: ReturnType<typeof setTimeout>;
 
     const pollChecks = async () => {
       try {
@@ -57,12 +63,15 @@ export default function ChecklistAndConfig({
         let res = await fetch("/api/twilio");
         if (!res.ok) throw new Error("Failed credentials check");
         const credData = await res.json();
+        if (!polling) return;
         setHasCredentials(!!credData?.credentialsSet);
+        if (!credData?.credentialsSet) return;
 
         // 2. Fetch numbers
         res = await fetch("/api/twilio/numbers");
         if (!res.ok) throw new Error("Failed to fetch phone numbers");
         const numbersData = await res.json();
+        if (!polling) return;
         if (Array.isArray(numbersData) && numbersData.length > 0) {
           setPhoneNumbers(numbersData);
           // If currentNumberSid not set or not in the list, use first
@@ -70,16 +79,19 @@ export default function ChecklistAndConfig({
             numbersData.find((p: PhoneNumber) => p.sid === currentNumberSid) ||
             numbersData[0];
           setCurrentNumberSid(selected.sid);
-          setCurrentVoiceUrl(selected.voiceUrl || "");
           setSelectedPhoneNumber(selected.friendlyName || "");
+        } else {
+          setPhoneNumbers([]);
+          setSelectedPhoneNumber("");
         }
 
         // 3. Check local server & public URL
         let foundPublicUrl = "";
         try {
-          const resLocal = await fetch("http://localhost:8081/public-url");
+          const resLocal = await fetch("http://127.0.0.1:8081/public-url");
           if (resLocal.ok) {
             const pubData = await resLocal.json();
+            if (!polling) return;
             foundPublicUrl = pubData?.publicUrl || "";
             setLocalServerUp(true);
             setPublicUrl(foundPublicUrl);
@@ -87,24 +99,28 @@ export default function ChecklistAndConfig({
             throw new Error("Local server not responding");
           }
         } catch {
+          if (!polling) return;
           setLocalServerUp(false);
           setPublicUrl("");
         }
       } catch (err) {
+        if (!polling) return;
+        setPhoneNumbers([]);
         console.error(err);
+      } finally {
+        if (polling) timer = setTimeout(pollChecks, 1000);
       }
     };
 
     pollChecks();
-    const intervalId = setInterval(() => polling && pollChecks(), 1000);
     return () => {
       polling = false;
-      clearInterval(intervalId);
+      clearTimeout(timer);
     };
-  }, [currentNumberSid, setSelectedPhoneNumber]);
+  }, [ready, currentNumberSid, setSelectedPhoneNumber]);
 
   const updateWebhook = async () => {
-    if (!currentNumberSid || !appendedTwimlUrl) return;
+    if (!currentNumber || !appendedTwimlUrl) return;
     try {
       setWebhookLoading(true);
       const res = await fetch("/api/twilio/numbers", {
@@ -116,7 +132,6 @@ export default function ChecklistAndConfig({
         }),
       });
       if (!res.ok) throw new Error("Failed to update webhook");
-      setCurrentVoiceUrl(appendedTwimlUrl);
     } catch (err) {
       console.error(err);
     } finally {
@@ -126,14 +141,13 @@ export default function ChecklistAndConfig({
 
   const checkNgrok = async () => {
     if (!localServerUp || !publicUrl) return;
+    setCheckedUrl("");
     setNgrokLoading(true);
-    let success = false;
     for (let i = 0; i < 5; i++) {
       try {
         const resTest = await fetch(publicUrl + "/public-url");
         if (resTest.ok) {
-          setPublicUrlAccessible(true);
-          success = true;
+          setCheckedUrl(publicUrl);
           break;
         }
       } catch {
@@ -142,9 +156,6 @@ export default function ChecklistAndConfig({
       if (i < 4) {
         await new Promise((r) => setTimeout(r, 3000));
       }
-    }
-    if (!success) {
-      setPublicUrlAccessible(false);
     }
     setNgrokLoading(false);
   };
@@ -179,7 +190,6 @@ export default function ChecklistAndConfig({
                   const selected = phoneNumbers.find((p) => p.sid === value);
                   if (selected) {
                     setSelectedPhoneNumber(selected.friendlyName || "");
-                    setCurrentVoiceUrl(selected.voiceUrl || "");
                   }
                 }}
                 value={currentNumberSid}
@@ -244,8 +254,8 @@ export default function ChecklistAndConfig({
       },
       {
         label: "Update Twilio webhook URL",
-        done: !!publicUrl && !isWebhookMismatch,
-        description: "Can also be done manually in Twilio console",
+        done: isWebhookReady,
+        description: "Use HTTP POST for incoming calls",
         field: (
           <div className="flex items-center gap-2 w-full">
             <div className="flex-1">
@@ -254,7 +264,7 @@ export default function ChecklistAndConfig({
             <div className="flex-1">
               <Button
                 onClick={updateWebhook}
-                disabled={webhookLoading}
+                disabled={webhookLoading || !currentNumber || !appendedTwimlUrl}
                 className="w-full"
               >
                 {webhookLoading ? (
@@ -276,22 +286,20 @@ export default function ChecklistAndConfig({
     publicUrl,
     publicUrlAccessible,
     currentVoiceUrl,
-    isWebhookMismatch,
+    isWebhookReady,
     appendedTwimlUrl,
     webhookLoading,
     ngrokLoading,
     setSelectedPhoneNumber,
   ]);
 
-  useEffect(() => {
-    setAllChecksPassed(checklist.every((item) => item.done));
-  }, [checklist]);
+  const allChecksPassed = !webhookLoading && checklist.every((item) => item.done);
 
   useEffect(() => {
     if (!ready) {
       checkNgrok();
     }
-  }, [localServerUp, ready]);
+  }, [localServerUp, publicUrl, ready]);
 
   useEffect(() => {
     if (!allChecksPassed) {

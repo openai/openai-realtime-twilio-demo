@@ -1,6 +1,11 @@
+import { voiceMethod } from "@/lib/twilio-webhook";
+import { localPanelRequest } from "@/lib/local-panel-request";
 import twilioClient from "@/lib/twilio";
 
-export async function GET() {
+export const dynamic = "force-dynamic";
+
+export async function GET(req: Request) {
+  if (!localPanelRequest(req)) return new Response(null, { status: 403 });
   if (!twilioClient) {
     return Response.json(
       { error: "Twilio client not initialized" },
@@ -15,6 +20,7 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  if (!localPanelRequest(req)) return new Response(null, { status: 403 });
   if (!twilioClient) {
     return Response.json(
       { error: "Twilio client not initialized" },
@@ -25,7 +31,7 @@ export async function POST(req: Request) {
   const { phoneNumberSid, voiceUrl } = await req.json();
   const incomingPhoneNumber = await twilioClient
     .incomingPhoneNumbers(phoneNumberSid)
-    .update({ voiceUrl });
+    .update({ voiceUrl, voiceMethod });
 
   return Response.json(incomingPhoneNumber);
 }

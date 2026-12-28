@@ -1,231 +1,196 @@
-import { Item } from "@/components/types";
+import type { Item } from "@/components/types";
+
+function row(fields: Partial<Item>): Item {
+  return { object: "realtime.item", timestamp: new Date().toLocaleTimeString(), ...fields } as Item;
+}
+
+const content = (text: string) => [{ type: "text", text }];
 
 export default function handleRealtimeEvent(
   ev: any,
   setItems: React.Dispatch<React.SetStateAction<Item[]>>
 ) {
-  // Helper function to create a new item with default fields
-  function createNewItem(base: Partial<Item>): Item {
-    return {
-      object: "realtime.item",
-      timestamp: new Date().toLocaleTimeString(),
-      ...base,
-    } as Item;
-  }
-
-  // Helper function to update an existing item if found by id, or add a new one if not.
-  // We can also pass partial updates to reduce repetitive code.
-  function updateOrAddItem(id: string, updates: Partial<Item>): void {
+  function upsert(id: string, fields: Partial<Item>, reserve = false) {
+    if (!id) return;
     setItems((prev) => {
-      const idx = prev.findIndex((m) => m.id === id);
-      if (idx >= 0) {
-        const updated = [...prev];
-        updated[idx] = { ...updated[idx], ...updates };
-        return updated;
-      } else {
-        return [...prev, createNewItem({ id, ...updates })];
+      const index = prev.findIndex((m) => m.id === id);
+      if (index < 0) {
+        const next = [...prev];
+        const before = prev.findIndex((m) => m.previous_item_id === id);
+        next.splice(before < 0 ? next.length : before, 0, row({ id, ...fields }));
+        return next;
       }
+      const old = prev[index];
+      if (old.status === "cancelled" || (old.status === "completed" && fields.status === "running"))
+        return prev;
+      const next = [...prev];
+      next[index] = reserve
+        ? { ...fields, ...old, previous_item_id: fields.previous_item_id ?? old.previous_item_id }
+        : { ...old, ...fields };
+      return next;
     });
   }
 
-  const { type } = ev;
+  function reserveCaller(id: string, previous_item_id?: string) {
+    upsert(id, {
+      type: "message",
+      role: "user",
+      content: content("..."),
+      status: "running",
+      previous_item_id,
+    }, true);
+  }
 
-  switch (type) {
-    case "session.created": {
-      // Starting a new session, clear all items
+  function addTool(item: any, manual: boolean) {
+    upsert(
+      item.id,
+      {
+        ...item,
+        role: "assistant",
+        manual,
+        content: content(`${item.name}(${item.arguments})`),
+        status: "running",
+      },
+      true
+    );
+  }
+
+  switch (ev.type) {
+    case "session.created":
       setItems([]);
       break;
-    }
-
-    case "input_audio_buffer.speech_started": {
-      // Create a user message item with running status and placeholder content
-      const { item_id } = ev;
-      setItems((prev) => [
-        ...prev,
-        createNewItem({
-          id: item_id,
-          type: "message",
-          role: "user",
-          content: [{ type: "text", text: "..." }],
-          status: "running",
-        }),
-      ]);
+    case "bridge.ready":
+      // The panel may have missed a hangup and an entirely new session.
+      // Never carry another caller's rows across a gap in the event stream.
+      setItems([]);
+      for (const id of ev.pendingCallers ?? []) reserveCaller(id);
+      for (const item of ev.manual) addTool(item, true);
       break;
-    }
-
-    case "conversation.item.created": {
-      const { item } = ev;
-      if (item.type === "message") {
-        // A completed message from user or assistant
-        const updatedContent =
-          item.content && item.content.length > 0 ? item.content : [];
-        setItems((prev) => {
-          const idx = prev.findIndex((m) => m.id === item.id);
-          if (idx >= 0) {
-            const updated = [...prev];
-            updated[idx] = {
-              ...updated[idx],
-              ...item,
-              content: updatedContent,
-              status: "completed",
-              timestamp:
-                updated[idx].timestamp || new Date().toLocaleTimeString(),
-            };
-            return updated;
-          } else {
-            return [
-              ...prev,
-              createNewItem({
-                ...item,
-                content: updatedContent,
-                status: "completed",
-              }),
-            ];
-          }
-        });
-      }
-      // NOTE: We no longer handle function_call items here.
-      // The handling of function_call items has been moved to the "response.output_item.done" event.
-      else if (item.type === "function_call_output") {
-        // Function call output item created
-        // Add the output item and mark the corresponding function_call as completed
-        // Also display in transcript as tool message with the response
-        setItems((prev) => {
-          const newItems = [
-            ...prev,
-            createNewItem({
-              ...item,
-              role: "tool",
-              content: [
-                {
-                  type: "text",
-                  text: `Function call response: ${item.output}`,
-                },
-              ],
-              status: "completed",
-            }),
-          ];
-
-          return newItems.map((m) =>
-            m.call_id === item.call_id && m.type === "function_call"
-              ? { ...m, status: "completed" }
-              : m
-          );
-        });
-      }
+    case "bridge.cancelled":
+      setItems((prev) =>
+        prev.map((item) => {
+          if (item.response_id !== ev.response_id) return item;
+          if (!ev.played?.includes(item.id)) return { ...item, status: "cancelled", content: [] };
+          // An acknowledged prefix cannot establish which partial words were heard.
+          return item.status === "running"
+            ? { ...item, status: "completed", content: content("Transcript unavailable") }
+            : item;
+        })
+      );
       break;
-    }
-
-    case "conversation.item.input_audio_transcription.completed": {
-      // Update the user message with the final transcript
-      const { item_id, transcript } = ev;
+    case "bridge.ended":
+      setItems((prev) =>
+        prev.map((item) => (item.status === "running" ? { ...item, status: "cancelled" } : item))
+      );
+      break;
+    case "input_audio_buffer.speech_started":
+      setItems((prev) =>
+        prev.map((item) =>
+          item.type === "function_call" && item.status === "running"
+            ? { ...item, status: "cancelled" }
+            : item
+        )
+      );
+    // Reserve rows before asynchronous transcription finishes.
+    // falls through
+    case "input_audio_buffer.committed":
+      reserveCaller(ev.item_id, ev.previous_item_id);
+      break;
+    case "conversation.item.added": {
+      const item = ev.item;
+      if (item.type !== "function_call_output") break;
+      upsert(item.id, {
+        ...item,
+        role: "tool",
+        content: content(`Function call response: ${item.output}`),
+        status: "completed",
+      });
       setItems((prev) =>
         prev.map((m) =>
-          m.id === item_id && m.type === "message" && m.role === "user"
-            ? {
-                ...m,
-                content: [{ type: "text", text: transcript }],
-                status: "completed",
-              }
+          m.call_id === item.call_id && m.type === "function_call"
+            ? { ...m, status: "completed" }
             : m
         )
       );
       break;
     }
-
-    case "response.content_part.added": {
-      const { item_id, part, output_index } = ev;
-      // Append new content to the assistant message if output_index == 0
-      if (part.type === "text" && output_index === 0) {
-        setItems((prev) => {
-          const idx = prev.findIndex((m) => m.id === item_id);
-          if (idx >= 0) {
-            const updated = [...prev];
-            const existingContent = updated[idx].content || [];
-            updated[idx] = {
-              ...updated[idx],
-              content: [
-                ...existingContent,
-                { type: part.type, text: part.text },
-              ],
-            };
-            return updated;
-          } else {
-            // If the item doesn't exist yet, create it as a running assistant message
-            return [
-              ...prev,
-              createNewItem({
-                id: item_id,
-                type: "message",
-                role: "assistant",
-                content: [{ type: part.type, text: part.text }],
-                status: "running",
-              }),
-            ];
-          }
-        });
+    case "conversation.item.input_audio_transcription.failed":
+    case "conversation.item.input_audio_transcription.completed":
+      upsert(ev.item_id, {
+        type: "message",
+        role: "user",
+        content: content(ev.transcript ?? "Transcript unavailable"),
+        status: "completed",
+      });
+      break;
+    case "response.output_audio_transcript.delta":
+      if (!ev.delta) break;
+      setItems((prev) => {
+        const existing = prev.find((item) => item.id === ev.item_id);
+        if (!existing)
+          return [
+            ...prev,
+            row({
+              id: ev.item_id,
+              type: "message",
+              role: "assistant",
+              response_id: ev.response_id,
+              content: content(ev.delta),
+              status: "running",
+            }),
+          ];
+        if (existing.status !== "running") return prev;
+        return prev.map((item) =>
+          item !== existing
+            ? item
+            : {
+                ...item,
+                content: [...(item.content ?? []), ...content(ev.delta)],
+              }
+        );
+      });
+      break;
+    case "response.output_audio_transcript.done":
+      upsert(ev.item_id, {
+        type: "message",
+        role: "assistant",
+        response_id: ev.response_id,
+        content: content(ev.transcript),
+        status: "completed",
+      });
+      break;
+    case "conversation.item.truncated":
+      // A late provider acknowledgement must not insert an unheard reply
+      // into a newer turn. The bridge marks queued audio at interruption time.
+      setItems(prev => prev.map(item => item.id === ev.item_id
+        ? { ...item, status: "cancelled", content: [] }
+        : item));
+      break;
+    case "bridge.interrupted":
+      // The service cannot align words to a cut within an audio item.
+      upsert(ev.item_id, { type: "message", role: "assistant", status: "cancelled", content: [] });
+      break;
+    case "response.done":
+      if (ev.response.status !== "completed") {
+        const ids = new Set((ev.response.output ?? []).map((m: Item) => m.id));
+        const incomplete = ev.response.status === "incomplete";
+        setItems((prev) =>
+          prev.map((m) =>
+            m.role === "assistant" &&
+            m.type === "message" &&
+            (ids.has(m.id) || (ev.response.id && m.response_id === ev.response.id))
+              ? incomplete
+                ? { ...m, status: "incomplete" }
+                : { ...m, status: "cancelled", content: [] }
+              : m
+          )
+        );
+        break;
       }
-      break;
-    }
-
-    case "response.audio_transcript.delta": {
-      // Streaming transcript text (assistant)
-      const { item_id, delta, output_index } = ev;
-      if (output_index === 0 && delta) {
-        setItems((prev) => {
-          const idx = prev.findIndex((m) => m.id === item_id);
-          if (idx >= 0) {
-            const updated = [...prev];
-            const existingContent = updated[idx].content || [];
-            updated[idx] = {
-              ...updated[idx],
-              content: [...existingContent, { type: "text", text: delta }],
-            };
-            return updated;
-          } else {
-            return [
-              ...prev,
-              createNewItem({
-                id: item_id,
-                type: "message",
-                role: "assistant",
-                content: [{ type: "text", text: delta }],
-                status: "running",
-              }),
-            ];
-          }
-        });
+      for (const item of ev.response.output ?? []) {
+        if (item.type === "function_call" && item.status === "completed") {
+          addTool(item, ev.manual?.includes(item.call_id) ?? true);
+        }
       }
-      break;
-    }
-
-    case "response.output_item.done": {
-      const { item } = ev;
-      if (item.type === "function_call") {
-        // A new function call item
-        // Display it in the transcript as an assistant message indicating a function is being requested
-        console.log("function_call", item);
-        setItems((prev) => [
-          ...prev,
-          createNewItem({
-            ...item,
-            role: "assistant",
-            content: [
-              {
-                type: "text",
-                text: `${item.name}(${JSON.stringify(
-                  JSON.parse(item.arguments)
-                )})`,
-              },
-            ],
-            status: "running",
-          }),
-        ]);
-      }
-      break;
-    }
-
-    default:
-      break;
   }
 }
