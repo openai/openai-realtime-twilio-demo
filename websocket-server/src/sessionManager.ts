@@ -11,6 +11,27 @@ let current: Call | undefined;
 // This demo has one local operator. Keep the last saved settings across
 // browser reconnects and calls, until the operator restarts the bridge.
 let saved: Config = {};
+let accepted: Config = {};
+
+function configError(config: Config) {
+  if (config.voice !== undefined && !["ash", "ballad", "coral", "sage", "verse"].includes(config.voice))
+    return "Select a supported voice.";
+  if (config.instructions !== undefined && typeof config.instructions !== "string")
+    return "Instructions must be text.";
+  const tools: unknown = config.tools;
+  if (tools === undefined) return;
+  if (!Array.isArray(tools)) return "Tools must be an array.";
+  const names = new Set<string>();
+  for (const [i, tool] of tools.entries()) {
+    if (tool?.type !== "function" || typeof tool.name !== "string" ||
+        !/^[a-zA-Z0-9_-]{1,64}$/.test(tool.name))
+      return `Tool ${i + 1} needs type "function" and a valid name.`;
+    if (names.has(tool.name)) return `Duplicate tool name: ${tool.name}`;
+    if (tool.parameters !== undefined && tool.parameters?.type !== "object")
+      return `Tool ${tool.name} needs an object parameter schema.`;
+    names.add(tool.name);
+  }
+}
 
 function send(ws: WebSocket | undefined, event: object) {
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(event));
@@ -46,21 +67,11 @@ export function handleFrontendConnection(ws: WebSocket) {
   ws.on("message", (data) => {
     if (ws !== frontend) return;
     const msg = read(data);
-    if (msg?.type === "session.update" && msg.session) {
+    if (msg?.type === "session.update" && msg.session && typeof msg.session === "object" && !Array.isArray(msg.session)) {
       const { voice, instructions, tools } = msg.session;
-      if (
-        (voice !== undefined && typeof voice !== "string") ||
-        (instructions !== undefined && typeof instructions !== "string") ||
-        (tools !== undefined &&
-          (!Array.isArray(tools) || tools.some((tool) => !tool || typeof tool.name !== "string")))
-      ) {
-        send(ws, {
-          type: "error",
-          error: { message: "Invalid voice, instructions or tool configuration" },
-        });
-        return;
-      }
       const config = { voice, instructions, tools };
+      const message = configError(config);
+      if (message) return send(ws, { type: "error", error: { message } });
       if (current) current.configure(config);
       else save(config);
     } else if (
@@ -250,6 +261,10 @@ class Call {
     ) {
       return this.end("Realtime did not accept the required audio settings");
     }
+    // A mid-call voice change only takes effect on the next connection.
+    accepted = this.playback.started
+      ? { ...this.updating, voice: accepted.voice }
+      : this.updating;
     if (this.updating !== saved) save(this.updating);
     this.pending?.forEach((payload) => this.append(payload));
     this.pending = undefined;
@@ -271,8 +286,12 @@ class Call {
     switch (event.type) {
       case "error":
         send(frontend, event);
-        if (this.pending) this.end("Realtime rejected session setup");
-        else if (this.updating && event.error?.event_id === "settings-" + this.revision) {
+        if (this.pending) {
+          if (event.error?.event_id === "settings-" + this.revision && saved !== accepted) {
+            save(accepted);
+          }
+          this.end("Realtime rejected session setup. Check the voice, instructions and tool schemas.");
+        } else if (this.updating && event.error?.event_id === "settings-" + this.revision) {
           // A rejected edit leaves the current settings in effect.
           this.finishUpdate();
         }

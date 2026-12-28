@@ -662,7 +662,7 @@ test("reverse transcription completions, duplicates and late deltas cannot corru
 test("a rejected live edit keeps the accepted settings and call", (t) => {
   const { model, frontend, phone } = connect(t);
   accept(model);
-  frontend.receive({ type: "session.update", session: { ...config, voice: "unknown" } });
+  frontend.receive({ type: "session.update", session: { ...config, voice: "verse" } });
   model.receive({ type: "error", error: { event_id: model.sent.at(-1).event_id } });
   assert.equal(phone.readyState, 1);
   const logs = new Socket();
@@ -760,7 +760,7 @@ test("reconnect discards stale caller rows and restores only pending manual tool
 test("a rejected edit cannot drop a newer queued save", (t) => {
   const { model, frontend } = connect(t);
   accept(model);
-  frontend.receive({ type: "session.update", session: { ...config, voice: "unknown" } });
+  frontend.receive({ type: "session.update", session: { ...config, voice: "verse" } });
   const event_id = model.sent.at(-1).event_id;
   const corrected = { ...config, voice: "ash" };
   frontend.receive({ type: "session.update", session: corrected });
@@ -815,4 +815,53 @@ test("malformed timestamps cannot throw and provider errors are sanitized", t =>
   }});
   assert.equal(frontend.sent.at(-2).type, "error");
   assert.ok(!JSON.stringify(frontend.sent).includes("sensitive"));
+});
+
+test("acknowledged audio with an unfinished transcript never leaves stale words running", (t) => {
+  const { model, phone, frontend } = connect(t);
+  accept(model);
+  const part = { response_id: "r", item_id: "reply" };
+  model.receive({ ...part, type: "response.output_audio_transcript.delta", delta: "unfinished" });
+  model.receive({ ...delta, ...part });
+  phone.receive(mark("1"));
+  model.receive(speech);
+  model.receive({ ...part, type: "response.output_audio_transcript.done", transcript: "late" });
+  model.receive({ type: "response.done", response: { id: "r", status: "cancelled" } });
+  let items = [];
+  for (const ev of frontend.sent) {
+    handleRealtimeEvent(ev, update => { items = typeof update === "function" ? update(items) : update; });
+  }
+  assert.equal(items[0].status, "completed");
+  assert.equal(items[0].content[0].text, "Transcript unavailable");
+});
+
+test("invalid saved settings cannot poison subsequent calls", (t) => {
+  const { frontend, phone } = connect(t);
+  phone.close();
+  const tool = { type: "function", name: "lookup" };
+  for (const bad of [{ voice: "unknown" }, { tools: [{ name: "missing_type" }] },
+    { tools: [tool, tool] }, { tools: [{ ...tool, parameters: null }] }]) {
+    frontend.receive({ type: "session.update", session: bad });
+    assert.equal(frontend.sent.at(-1).type, "error");
+  }
+  const logs = new Socket();
+  handleFrontendConnection(logs);
+  assert.deepEqual(logs.sent[0].config, config);
+  logs.close();
+});
+
+test("a provider-rejected startup edit restores the last accepted settings", (t) => {
+  const { frontend, phone, model } = connect(t);
+  accept(model);
+  phone.close();
+  frontend.receive({ type: "session.update", session: { ...config, instructions: "invalid" } });
+  const next = new Socket();
+  handleCallConnection(next, () => openRealtime("fixture"));
+  next.receive(start);
+  const peer = Socket.model;
+  peer.readyState = 1;
+  peer.emit("open");
+  peer.receive({ type: "error", error: { event_id: peer.sent[0].event_id } });
+  assert.equal(next.readyState, 3);
+  assert.deepEqual(frontend.sent.at(-2).config, config);
 });

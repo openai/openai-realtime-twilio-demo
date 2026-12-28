@@ -57,11 +57,14 @@ export default function handleRealtimeEvent(
       break;
     case "bridge.cancelled":
       setItems((prev) =>
-        prev.map((item) =>
-          item.response_id === ev.response_id && !ev.played?.includes(item.id)
-            ? { ...item, status: "cancelled", content: [] }
-            : item
-        )
+        prev.map((item) => {
+          if (item.response_id !== ev.response_id) return item;
+          if (!ev.played?.includes(item.id)) return { ...item, status: "cancelled", content: [] };
+          // An acknowledged prefix cannot establish which partial words were heard.
+          return item.status === "running"
+            ? { ...item, status: "completed", content: content("Transcript unavailable") }
+            : item;
+        })
       );
       break;
     case "bridge.ended":
