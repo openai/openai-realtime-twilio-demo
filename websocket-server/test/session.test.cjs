@@ -188,7 +188,7 @@ test("returns a tool result once after a completed response", async (t) => {
       type: "conversation.item.create",
       item: { type: "function_call_output", call_id: "call_1", output: '{"temp":18}' },
     },
-    { type: "response.create" },
+    { type: "response.create", response: { metadata: { bridge_turn: "0" } } },
   ]);
 });
 
@@ -457,6 +457,7 @@ for (const fault of [
   "input",
   "output",
   "transcriber",
+  "text-only",
   "vad",
   "missing",
   "overflow",
@@ -471,6 +472,9 @@ for (const fault of [
       case "input":
       case "output":
         session.audio[fault].format.type = "audio/pcm";
+        break;
+      case "text-only":
+        session.output_modalities = ["text"];
         break;
       case "transcriber":
         session.audio.input.transcription = null;
@@ -710,4 +714,46 @@ test("repeated barge-ins preserve the acknowledged FIFO prefix over 500 differen
     assert.deepEqual(playback.interrupt(), []);
     old = marks;
   }
+});
+
+test("speech while a continuation is in flight cancels that response by ID only", (t) => {
+  const { model, frontend, phone } = connect(t);
+  accept(model);
+  model.receive(done("tool-request", [manual]));
+  frontend.receive(answer);
+  const { metadata } = model.sent.at(-1).response;
+  model.receive(speech);
+  model.receive({ type: "response.created", response: { id: "late", metadata } });
+  model.receive({ ...delta, response_id: "late" });
+  model.receive(done("late", [{ ...manual, call_id: "stale" }]));
+  assert.equal(phone.sent.length, 0);
+  assert.deepEqual(model.sent.at(-1), { type: "response.cancel", response_id: "late" });
+  model.receive({ type: "response.created", response: { id: "new" } });
+  model.receive({ ...delta, response_id: "new", item_id: "fresh" });
+  assert.equal(phone.sent.length, 2);
+});
+
+test("reconnect discards stale caller rows and restores only pending manual tools", () => {
+  let items = [];
+  const receive = event => handleRealtimeEvent(event, update => {
+    items = typeof update === "function" ? update(items) : update;
+  });
+  receive({ type: "conversation.item.input_audio_transcription.completed", item_id: "old", transcript: "Private" });
+  receive({ type: "response.output_audio_transcript.delta", item_id: "assistant", delta: "Prior" });
+  receive({ type: "bridge.ready", active: true, manual: [manual] });
+  assert.deepEqual(items.map(item => item.call_id), [manual.call_id]);
+  assert.equal(items[0].manual, true);
+});
+
+test("a rejected edit cannot drop a newer queued save", (t) => {
+  const { model, frontend } = connect(t);
+  accept(model);
+  frontend.receive({ type: "session.update", session: { ...config, voice: "unknown" } });
+  const event_id = model.sent.at(-1).event_id;
+  const corrected = { ...config, voice: "ash" };
+  frontend.receive({ type: "session.update", session: corrected });
+  model.receive({ type: "error", error: { event_id } });
+  assert.equal(model.sent.at(-1).session.audio.output.voice, "ash");
+  accept(model);
+  assert.deepEqual(frontend.sent.at(-1).config, corrected);
 });

@@ -103,7 +103,14 @@ class Call {
   private playback = new Playback();
   private active = new Set<string>();
   private finished = new Set<string>();
-  readonly tools = new Tools((event) => send(this.model, event));
+  private turn = 0;
+  readonly tools = new Tools(
+    (event) => send(this.model, event),
+    () => send(this.model, {
+      type: "response.create",
+      response: { metadata: { bridge_turn: String(this.turn) } },
+    })
+  );
 
   constructor(
     private phone: WebSocket,
@@ -227,6 +234,8 @@ class Call {
     const { input, output } = session?.audio ?? {};
     if (
       session?.type !== "realtime" ||
+      (session.output_modalities !== undefined &&
+        (!Array.isArray(session.output_modalities) || !session.output_modalities.includes("audio"))) ||
       input?.format?.type !== "audio/pcmu" ||
       output?.format?.type !== "audio/pcmu" ||
       input?.transcription?.model !== "gpt-transcribe" ||
@@ -236,11 +245,15 @@ class Call {
     ) {
       return this.end("Realtime did not accept the required audio settings");
     }
-    clearTimeout(this.timer);
     if (this.updating !== saved) save(this.updating);
-    this.updating = undefined;
     this.pending?.forEach((payload) => this.append(payload));
     this.pending = undefined;
+    this.finishUpdate();
+  }
+
+  private finishUpdate() {
+    clearTimeout(this.timer);
+    this.updating = undefined;
     if (this.queued) {
       const config = this.queued;
       this.queued = undefined;
@@ -256,22 +269,33 @@ class Call {
         if (this.pending) this.end("Realtime rejected session setup");
         else if (this.updating && event.error?.event_id === "settings-" + this.revision) {
           // A rejected edit leaves the current settings in effect.
-          clearTimeout(this.timer);
-          this.updating = this.queued = undefined;
+          this.finishUpdate();
         }
         return;
       case "session.updated":
         this.accept(event.session);
         return;
-      case "response.created":
-        if (event.response?.id) this.active.add(event.response.id);
+      case "response.created": {
+        const response = event.response;
+        if (!response?.id || this.finished.has(response.id)) return;
+        // A tool continuation can be in flight when VAD starts a new turn.
+        // It had no response ID at interruption time, so cancel it now.
+        const turn = response.metadata?.bridge_turn;
+        if (turn !== undefined && turn !== String(this.turn)) {
+          this.finished.add(response.id);
+          send(this.model, { type: "response.cancel", response_id: response.id });
+          return;
+        }
+        this.active.add(response.id);
         break;
+      }
       case "response.output_audio_transcript.delta":
       case "response.output_audio_transcript.done":
         if (this.finished.has(event.response_id)) return;
         if (event.response_id) this.active.add(event.response_id);
         break;
       case "input_audio_buffer.speech_started":
+        this.turn++;
         this.tools.cancel();
         for (const id of this.active) {
           this.finished.add(id);

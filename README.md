@@ -50,7 +50,7 @@ Twilio uses TwiML (a form of XML) to specify how to handle a phone call. When a 
 </Response>
 ```
 
-The live demo supports one call and one local operator. A second call is rejected while the first is active. The latest browser tab controls the panel. Saved settings live in the bridge process and reset when it restarts.
+The live demo supports one call and one local operator. A second call is rejected while the first is active. The latest browser tab controls the panel. Saved settings live in the bridge process and reset when it restarts. A panel reconnect clears the displayed transcript and drafts to avoid mixing callers, then restores pending manual tools.
 
 Audio waits up to five seconds for the server to confirm the required session configuration. The bridge stops the call if the buffer fills or setup fails. Each outbound media chunk covers at most 40 ms. On interruption, the bridge clears queued audio and retains only the duration confirmed by [Twilio playback marks](https://www.twilio.com/docs/voice/media-streams/websocket-messages). This conservative estimate can omit audio played before a delayed acknowledgement. A transcript marked interrupted cannot be aligned exactly to the words heard.
 

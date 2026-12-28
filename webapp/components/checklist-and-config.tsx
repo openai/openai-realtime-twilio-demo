@@ -35,6 +35,7 @@ export default function ChecklistAndConfig({
   const [phoneNumbers, setPhoneNumbers] = useState<PhoneNumber[]>([]);
   const [currentNumberSid, setCurrentNumberSid] = useState("");
   const [currentVoiceUrl, setCurrentVoiceUrl] = useState("");
+  const [voiceMethod, setVoiceMethod] = useState("");
 
   const [publicUrl, setPublicUrl] = useState("");
   const [localServerUp, setLocalServerUp] = useState(false);
@@ -46,7 +47,7 @@ export default function ChecklistAndConfig({
 
   const appendedTwimlUrl = publicUrl ? `${publicUrl}/twiml` : "";
   const isWebhookMismatch =
-    appendedTwimlUrl && appendedTwimlUrl !== currentVoiceUrl;
+    appendedTwimlUrl !== currentVoiceUrl || voiceMethod !== "POST";
 
   useEffect(() => {
     let polling = true;
@@ -71,6 +72,7 @@ export default function ChecklistAndConfig({
             numbersData[0];
           setCurrentNumberSid(selected.sid);
           setCurrentVoiceUrl(selected.voiceUrl || "");
+          setVoiceMethod(selected.voiceMethod || "");
           setSelectedPhoneNumber(selected.friendlyName || "");
         }
 
@@ -117,6 +119,7 @@ export default function ChecklistAndConfig({
       });
       if (!res.ok) throw new Error("Failed to update webhook");
       setCurrentVoiceUrl(appendedTwimlUrl);
+      setVoiceMethod("POST");
     } catch (err) {
       console.error(err);
     } finally {
@@ -180,6 +183,7 @@ export default function ChecklistAndConfig({
                   if (selected) {
                     setSelectedPhoneNumber(selected.friendlyName || "");
                     setCurrentVoiceUrl(selected.voiceUrl || "");
+                    setVoiceMethod(selected.voiceMethod || "");
                   }
                 }}
                 value={currentNumberSid}
@@ -245,7 +249,7 @@ export default function ChecklistAndConfig({
       {
         label: "Update Twilio webhook URL",
         done: !!publicUrl && !isWebhookMismatch,
-        description: "Can also be done manually in Twilio console",
+        description: "Use HTTP POST for incoming calls",
         field: (
           <div className="flex items-center gap-2 w-full">
             <div className="flex-1">

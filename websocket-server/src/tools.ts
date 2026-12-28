@@ -27,7 +27,10 @@ export class Tools {
   private controller?: AbortController;
   private timer?: NodeJS.Timeout;
 
-  constructor(private send: (event: object) => void) {}
+  constructor(
+    private send: (event: object) => void,
+    private continueResponse: () => void
+  ) {}
 
   get manual() {
     return [...this.pending.values()].filter((p) => p.manual).map((p) => p.item);
@@ -77,7 +80,7 @@ export class Tools {
     });
     if (!this.pending.size) {
       this.cancel();
-      this.send({ type: "response.create" });
+      this.continueResponse();
     }
   }
 

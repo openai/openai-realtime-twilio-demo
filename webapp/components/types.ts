@@ -3,7 +3,7 @@ export type Item = {
   object: string;
   response_id?: string;
   previous_item_id?: string | null;
-  manual?: boolean; // e.g. "realtime.item"
+  manual?: boolean;
   type: "message" | "function_call" | "function_call_output";
   timestamp?: string;
   status?: "running" | "completed" | "cancelled";
@@ -23,6 +23,7 @@ export interface PhoneNumber {
   sid: string;
   friendlyName: string;
   voiceUrl?: string;
+  voiceMethod?: string;
 }
 
 export type FunctionCall = {

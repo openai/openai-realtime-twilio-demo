@@ -15,6 +15,7 @@ const CallInterface = ({ demo = false }: { demo?: boolean }) => {
   const [selectedPhoneNumber, setSelectedPhoneNumber] = useState("");
   const [allConfigsReady, setAllConfigsReady] = useState(demo);
   const [items, setItems] = useState<Item[]>([]);
+  const [panelVersion, setPanelVersion] = useState(0);
   const [active, setActive] = useState(false);
   const [saved, setSaved] = useState<Config>();
   const [error, setError] = useState("");
@@ -32,6 +33,9 @@ const CallInterface = ({ demo = false }: { demo?: boolean }) => {
       socket.onmessage = (event) => {
         if (disposed) return;
         const data = JSON.parse(event.data);
+        if (data.type === "bridge.ready" || data.type === "session.created") {
+          setPanelVersion(version => version + 1);
+        }
         if (data.type === "bridge.ready") {
           setWs(socket);
           setActive(data.active);
@@ -136,7 +140,7 @@ const CallInterface = ({ demo = false }: { demo?: boolean }) => {
             <Transcript items={items} />
           </div>
           <div className="col-span-3 flex flex-col h-full overflow-hidden">
-            <FunctionCallsPanel items={items} ws={ws} />
+            <FunctionCallsPanel key={panelVersion} items={items} ws={ws} />
           </div>
         </div>
       </div>

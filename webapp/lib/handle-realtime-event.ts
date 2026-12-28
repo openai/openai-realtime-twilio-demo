@@ -50,17 +50,9 @@ export default function handleRealtimeEvent(
       setItems([]);
       break;
     case "bridge.ready":
-      // A reconnect may have missed an interruption, completion or tool request.
-      setItems((prev) =>
-        prev.map((item) =>
-          item.type === "function_call" &&
-          item.status === "running" &&
-          item.manual &&
-          !ev.manual.some((m: Item) => m.call_id === item.call_id)
-            ? { ...item, status: "cancelled" }
-            : item
-        )
-      );
+      // The panel may have missed a hangup and an entirely new session.
+      // Never carry another caller's rows across a gap in the event stream.
+      setItems([]);
       for (const item of ev.manual) addTool(item, true);
       break;
     case "bridge.cancelled":
