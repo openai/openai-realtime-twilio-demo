@@ -31,6 +31,16 @@ export default function handleRealtimeEvent(
     });
   }
 
+  function reserveCaller(id: string, previous_item_id?: string) {
+    upsert(id, {
+      type: "message",
+      role: "user",
+      content: content("..."),
+      status: "running",
+      previous_item_id,
+    }, true);
+  }
+
   function addTool(item: any, manual: boolean) {
     upsert(
       item.id,
@@ -53,6 +63,7 @@ export default function handleRealtimeEvent(
       // The panel may have missed a hangup and an entirely new session.
       // Never carry another caller's rows across a gap in the event stream.
       setItems([]);
+      for (const id of ev.pendingCallers ?? []) reserveCaller(id);
       for (const item of ev.manual) addTool(item, true);
       break;
     case "bridge.cancelled":
@@ -83,17 +94,7 @@ export default function handleRealtimeEvent(
     // Reserve rows before asynchronous transcription finishes.
     // falls through
     case "input_audio_buffer.committed":
-      upsert(
-        ev.item_id,
-        {
-          type: "message",
-          role: "user",
-          content: content("..."),
-          status: "running",
-          previous_item_id: ev.previous_item_id,
-        },
-        true
-      );
+      reserveCaller(ev.item_id, ev.previous_item_id);
       break;
     case "conversation.item.added": {
       const item = ev.item;
@@ -166,12 +167,15 @@ export default function handleRealtimeEvent(
     case "response.done":
       if (ev.response.status !== "completed") {
         const ids = new Set((ev.response.output ?? []).map((m: Item) => m.id));
+        const incomplete = ev.response.status === "incomplete";
         setItems((prev) =>
           prev.map((m) =>
             m.role === "assistant" &&
             m.type === "message" &&
             (ids.has(m.id) || (ev.response.id && m.response_id === ev.response.id))
-              ? { ...m, status: "cancelled", content: [] }
+              ? incomplete
+                ? { ...m, status: "incomplete" }
+                : { ...m, status: "cancelled", content: [] }
               : m
           )
         );

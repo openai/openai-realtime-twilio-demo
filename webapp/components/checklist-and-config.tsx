@@ -11,6 +11,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Circle, CheckCircle, Loader2 } from "lucide-react";
+import { voiceMethod, webhookReady } from "@/lib/twilio-webhook";
 import { PhoneNumber } from "@/components/types";
 import {
   Select,
@@ -35,7 +36,7 @@ export default function ChecklistAndConfig({
   const [phoneNumbers, setPhoneNumbers] = useState<PhoneNumber[]>([]);
   const [currentNumberSid, setCurrentNumberSid] = useState("");
   const [currentVoiceUrl, setCurrentVoiceUrl] = useState("");
-  const [voiceMethod, setVoiceMethod] = useState("");
+  const [currentVoiceMethod, setVoiceMethod] = useState("");
 
   const [publicUrl, setPublicUrl] = useState("");
   const [localServerUp, setLocalServerUp] = useState(false);
@@ -46,10 +47,11 @@ export default function ChecklistAndConfig({
   const [ngrokLoading, setNgrokLoading] = useState(false);
 
   const appendedTwimlUrl = publicUrl ? `${publicUrl}/twiml` : "";
-  const isWebhookMismatch =
-    appendedTwimlUrl !== currentVoiceUrl || voiceMethod !== "POST";
+  const isWebhookReady = webhookReady(appendedTwimlUrl, currentVoiceUrl, currentVoiceMethod);
 
   useEffect(() => {
+    // The numbers route queries Twilio on every request. Only poll during setup.
+    if (ready) return;
     let polling = true;
 
     const pollChecks = async () => {
@@ -64,6 +66,7 @@ export default function ChecklistAndConfig({
         res = await fetch("/api/twilio/numbers");
         if (!res.ok) throw new Error("Failed to fetch phone numbers");
         const numbersData = await res.json();
+        if (!polling) return;
         if (Array.isArray(numbersData) && numbersData.length > 0) {
           setPhoneNumbers(numbersData);
           // If currentNumberSid not set or not in the list, use first
@@ -103,7 +106,7 @@ export default function ChecklistAndConfig({
       polling = false;
       clearInterval(intervalId);
     };
-  }, [currentNumberSid, setSelectedPhoneNumber]);
+  }, [ready, currentNumberSid, setSelectedPhoneNumber]);
 
   const updateWebhook = async () => {
     if (!currentNumberSid || !appendedTwimlUrl) return;
@@ -119,7 +122,7 @@ export default function ChecklistAndConfig({
       });
       if (!res.ok) throw new Error("Failed to update webhook");
       setCurrentVoiceUrl(appendedTwimlUrl);
-      setVoiceMethod("POST");
+      setVoiceMethod(voiceMethod);
     } catch (err) {
       console.error(err);
     } finally {
@@ -248,7 +251,7 @@ export default function ChecklistAndConfig({
       },
       {
         label: "Update Twilio webhook URL",
-        done: !!publicUrl && !isWebhookMismatch,
+        done: isWebhookReady,
         description: "Use HTTP POST for incoming calls",
         field: (
           <div className="flex items-center gap-2 w-full">
@@ -280,7 +283,7 @@ export default function ChecklistAndConfig({
     publicUrl,
     publicUrlAccessible,
     currentVoiceUrl,
-    isWebhookMismatch,
+    isWebhookReady,
     appendedTwimlUrl,
     webhookLoading,
     ngrokLoading,

@@ -91,7 +91,12 @@ const Transcript: React.FC<TranscriptProps> = ({ items }) => {
                         <span className="italic text-muted-foreground">
                           {msg.type === "function_call" ? "Tool cancelled" : "Interrupted"}
                         </span>
-                      ) : displayText}
+                      ) : (
+                        <>
+                          {displayText}
+                          {msg.status === "incomplete" && <span className="italic"> (Incomplete)</span>}
+                        </>
+                      )}
                     </p>
                   </div>
                 </div>

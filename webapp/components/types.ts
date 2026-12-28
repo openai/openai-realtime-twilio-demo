@@ -6,7 +6,7 @@ export type Item = {
   manual?: boolean;
   type: "message" | "function_call" | "function_call_output";
   timestamp?: string;
-  status?: "running" | "completed" | "cancelled";
+  status?: "running" | "completed" | "cancelled" | "incomplete";
   // For "message" items
   role?: "system" | "user" | "assistant" | "tool";
   content?: { type: string; text: string }[];

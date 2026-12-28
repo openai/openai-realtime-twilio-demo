@@ -1,3 +1,4 @@
+import { voiceMethod } from "@/lib/twilio-webhook";
 import { localPanelRequest } from "@/lib/local-panel-request";
 import twilioClient from "@/lib/twilio";
 
@@ -30,7 +31,7 @@ export async function POST(req: Request) {
   const { phoneNumberSid, voiceUrl } = await req.json();
   const incomingPhoneNumber = await twilioClient
     .incomingPhoneNumbers(phoneNumberSid)
-    .update({ voiceUrl, voiceMethod: "POST" });
+    .update({ voiceUrl, voiceMethod });
 
   return Response.json(incomingPhoneNumber);
 }

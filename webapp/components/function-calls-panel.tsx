@@ -45,7 +45,7 @@ const FunctionCallsPanel: React.FC<FunctionCallsPanelProps> = ({ items, ws }) =>
         item: {
           type: "function_call_output",
           call_id: call_id,
-          output: JSON.stringify(responses[call_id] || ""),
+          output: responses[call_id] || "",
         },
       })
     );

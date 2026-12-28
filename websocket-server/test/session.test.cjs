@@ -865,3 +865,49 @@ test("a provider-rejected startup edit restores the last accepted settings", (t)
   assert.equal(next.readyState, 3);
   assert.deepEqual(frontend.sent.at(-2).config, config);
 });
+
+test("reconnect reserves pending caller turns ahead of later replies without replaying history", (t) => {
+  const { frontend, model } = connect(t);
+  accept(model);
+  const commit = item_id => model.receive({ type: "input_audio_buffer.committed", item_id });
+  const complete = item_id => model.receive({
+    type: "conversation.item.input_audio_transcription.completed", item_id, transcript: item_id,
+  });
+  commit("old");
+  complete("old");
+  frontend.close();
+  commit("a");
+  commit("b");
+  const logs = new Socket();
+  handleFrontendConnection(logs);
+  assert.deepEqual(logs.sent[0].pendingCallers, ["a", "b"]);
+  model.receive({ type: "response.output_audio_transcript.done",
+    response_id: "r", item_id: "reply", transcript: "Hello" });
+  complete("b");
+  model.receive({ type: "conversation.item.input_audio_transcription.failed", item_id: "a" });
+  let items = [];
+  for (const ev of logs.sent) {
+    handleRealtimeEvent(ev, update => { items = typeof update === "function" ? update(items) : update; });
+  }
+  assert.deepEqual(items.map(item => item.id), ["a", "b", "reply"]);
+  assert.ok(items.every(item => item.status === "completed"));
+  const next = new Socket();
+  handleFrontendConnection(next);
+  assert.deepEqual(next.sent[0].pendingCallers, []);
+  next.close();
+});
+
+test("an output limit preserves spoken text until a real playback interruption", () => {
+  let items = [];
+  const receive = ev => handleRealtimeEvent(ev, update => { items = update(items); });
+  receive({ type: "response.output_audio_transcript.done", item_id: "reply",
+    response_id: "r", transcript: "Here is" });
+  receive({ type: "response.done", response: { id: "r", status: "incomplete",
+    status_details: { reason: "max_output_tokens" }, output: [manual] } });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].status, "incomplete");
+  assert.equal(items[0].content[0].text, "Here is");
+  receive({ type: "bridge.interrupted", item_id: "reply" });
+  assert.equal(items[0].status, "cancelled");
+  assert.deepEqual(items[0].content, []);
+});

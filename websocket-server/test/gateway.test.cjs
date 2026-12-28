@@ -71,3 +71,14 @@ test("phone number management requires a local host and same-origin JSON writes"
   assert.ok(!allowed("POST", { ...headers, "content-type": "text/plain" }));
   assert.ok(!allowed("POST", { host, "content-type": "application/json" }));
 });
+
+test("the checklist requires the exact TwiML URL and POST, even for existing numbers", () => {
+  const { webhookReady, voiceMethod } = require("../../webapp/lib/twilio-webhook");
+  const url = origin + "/twiml";
+  assert.equal(voiceMethod, "POST");
+  assert.ok(webhookReady(url, url, "POST"));
+  assert.ok(!webhookReady(url, url, "GET"));
+  assert.ok(!webhookReady(url, url, ""));
+  assert.ok(!webhookReady(url, url + "/", "POST"));
+  assert.ok(!webhookReady("", "", "POST"));
+});

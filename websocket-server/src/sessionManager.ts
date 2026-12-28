@@ -90,6 +90,7 @@ export function handleFrontendConnection(ws: WebSocket) {
     config: saved,
     active: !!current,
     manual: current?.tools.manual ?? [],
+    pendingCallers: current ? [...current.pendingCallers] : [],
   });
 }
 
@@ -116,6 +117,8 @@ class Call {
   private finished = new Set<string>();
   private interrupted = new Set<string>();
   private turn = 0;
+  // Restore caller order across panel gaps without retaining transcript text.
+  readonly pendingCallers = new Set<string>();
   readonly tools = new Tools(
     (event) => send(this.model, event),
     () => send(this.model, {
@@ -318,6 +321,13 @@ class Call {
       case "response.output_audio_transcript.done":
         if (this.finished.has(event.response_id)) return;
         if (event.response_id) this.active.add(event.response_id);
+        break;
+      case "input_audio_buffer.committed":
+        if (event.item_id) this.pendingCallers.add(event.item_id);
+        break;
+      case "conversation.item.input_audio_transcription.completed":
+      case "conversation.item.input_audio_transcription.failed":
+        this.pendingCallers.delete(event.item_id);
         break;
       case "input_audio_buffer.speech_started":
         this.turn++;
