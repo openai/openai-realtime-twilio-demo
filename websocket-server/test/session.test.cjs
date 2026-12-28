@@ -29,6 +29,7 @@ class Socket extends EventEmitter {
 }
 
 ws.WebSocket = Socket;
+const { openRealtime } = require("../src/server");
 const { handleCallConnection, handleFrontendConnection } = require("../src/sessionManager");
 const handleRealtimeEvent = require("../../webapp/lib/handle-realtime-event").default;
 
@@ -44,13 +45,20 @@ const delta = {
   delta: payload,
 };
 
+const format = { encoding: "audio/x-mulaw", sampleRate: 8000, channels: 1 };
+const start = { event: "start", start: { streamSid: "call", mediaFormat: format } };
+function accept(model) {
+  const update = model.sent.filter((e) => e.type === "session.update").at(-1);
+  model.receive({ type: "session.updated", session: update.session });
+}
+
 function connect(t) {
   const frontend = new Socket();
   const phone = new Socket();
   handleFrontendConnection(frontend);
   frontend.receive({ type: "session.update", session: config });
-  handleCallConnection(phone, "fixture");
-  phone.receive({ event: "start", start: { streamSid: "call" } });
+  handleCallConnection(phone, () => openRealtime("fixture"));
+  phone.receive(start);
   const model = Socket.model;
   phone.receive(media("0"));
   model.readyState = Socket.OPEN;
@@ -66,29 +74,32 @@ test("waits for PCMU configuration and forwards both directions", (t) => {
   const { phone, model, frontend } = connect(t);
   assert.equal(model.url, "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1");
   assert.deepEqual(model.headers, { Authorization: "Bearer fixture" });
-  assert.deepEqual(model.sent, [{
-    type: "session.update",
-    session: {
-      type: "realtime",
-      output_modalities: ["audio"],
-      instructions: config.instructions,
-      tools: [],
-      audio: {
-        input: {
-          format: { type: "audio/pcmu" },
-          turn_detection: { type: "server_vad", interrupt_response: true },
-          transcription: { model: "gpt-transcribe" },
+  assert.deepEqual(model.sent, [
+    {
+      type: "session.update",
+      event_id: "settings-1",
+      session: {
+        type: "realtime",
+        output_modalities: ["audio"],
+        instructions: config.instructions,
+        tools: [],
+        audio: {
+          input: {
+            format: { type: "audio/pcmu" },
+            turn_detection: { type: "server_vad", interrupt_response: true },
+            transcription: { model: "gpt-transcribe" },
+          },
+          output: { format: { type: "audio/pcmu" }, voice: "coral" },
         },
-        output: { format: { type: "audio/pcmu" }, voice: "coral" },
       },
     },
-  }]);
-  model.receive({ type: "session.updated" });
+  ]);
+  accept(model);
   assert.deepEqual(model.sent[1], { type: "input_audio_buffer.append", audio: payload });
   model.receive(delta);
   assert.deepEqual(phone.sent, [
     { event: "media", streamSid: "call", media: { payload } },
-    { event: "mark", streamSid: "call", mark: { name: "chunk1" } },
+    { event: "mark", streamSid: "call", mark: { name: "1" } },
   ]);
   assert.ok(!frontend.sent.some((event) => event.type === delta.type));
   frontend.receive({ type: "session.update", session: { ...config, voice: "ash" } });
@@ -100,10 +111,10 @@ test("waits for PCMU configuration and forwards both directions", (t) => {
 
 test("clears and truncates unplayed audio exactly once on interruption", (t) => {
   const { model, phone } = connect(t);
-  model.receive({ type: "session.updated" });
+  accept(model);
   model.receive(delta);
   model.receive({ ...delta, event_id: "chunk2" });
-  phone.receive({ event: "mark", mark: { name: "chunk1" } });
+  phone.receive({ event: "mark", mark: { name: "1" } });
   phone.receive(media("20"));
   model.receive({ type: "input_audio_buffer.speech_started" });
   assert.deepEqual(phone.sent.at(-1), { event: "clear", streamSid: "call" });
@@ -121,9 +132,9 @@ test("clears and truncates unplayed audio exactly once on interruption", (t) => 
 
 test("completed playback is retained when the caller speaks again", (t) => {
   const { model, phone } = connect(t);
-  model.receive({ type: "session.updated" });
+  accept(model);
   model.receive(delta);
-  phone.receive({ event: "mark", mark: { name: "chunk1" } });
+  phone.receive({ event: "mark", mark: { name: "1" } });
   model.receive({ type: "input_audio_buffer.speech_started" });
   assert.equal(phone.sent.length, 2);
   assert.equal(model.sent.length, 2);
@@ -131,21 +142,31 @@ test("completed playback is retained when the caller speaks again", (t) => {
 
 test("caller and assistant transcript events update the correct UI rows", () => {
   let items = [];
-  const receive = (ev) => handleRealtimeEvent(ev, (fn) => { items = fn(items); });
+  const receive = (ev) =>
+    handleRealtimeEvent(ev, (fn) => {
+      items = fn(items);
+    });
   receive({ type: "input_audio_buffer.speech_started", item_id: "caller" });
   receive({ type: "response.output_audio_transcript.delta", item_id: "reply", delta: "Hi" });
   assert.equal(items[1].content[0].text, "Hi");
-  receive({ type: "conversation.item.input_audio_transcription.completed", item_id: "caller", transcript: "Hello" });
+  receive({
+    type: "conversation.item.input_audio_transcription.completed",
+    item_id: "caller",
+    transcript: "Hello",
+  });
   receive({ type: "response.output_audio_transcript.done", item_id: "reply", transcript: "Hi!" });
-  assert.deepEqual(items.map((item) => [item.role, item.content[0].text, item.status]), [
-    ["user", "Hello", "completed"],
-    ["assistant", "Hi!", "completed"],
-  ]);
+  assert.deepEqual(
+    items.map((item) => [item.role, item.content[0].text, item.status]),
+    [
+      ["user", "Hello", "completed"],
+      ["assistant", "Hi!", "completed"],
+    ]
+  );
 });
 
 test("returns a tool result once after a completed response", async (t) => {
   const { model } = connect(t);
-  model.receive({ type: "session.updated" });
+  accept(model);
   const item = {
     type: "function_call",
     name: "get_weather_from_coords",
@@ -175,7 +196,7 @@ test("a rejected initial audio configuration closes the call", (t) => {
   const { phone, model, frontend } = connect(t);
   const error = { type: "error", error: { message: "fixture" } };
   model.receive(error);
-  assert.deepEqual(frontend.sent.at(-1), error);
+  assert.deepEqual(frontend.sent.at(-2), error);
   assert.equal(phone.readyState, 3);
   assert.equal(model.readyState, 3);
   assert.equal(model.sent.length, 1);
@@ -183,39 +204,53 @@ test("a rejected initial audio configuration closes the call", (t) => {
 
 test("manual and backend tools continue once, after all results arrive", async (t) => {
   const { model, frontend } = connect(t);
-  model.receive({ type: "session.updated" });
+  accept(model);
   const manual = {
-    type: "function_call", status: "completed", call_id: "manual",
-    name: "ping_no_args", arguments: "{}",
+    type: "function_call",
+    status: "completed",
+    call_id: "manual",
+    name: "ping_no_args",
+    arguments: "{}",
   };
   const backend = {
-    ...manual, name: "get_weather_from_coords", call_id: "backend",
+    ...manual,
+    name: "get_weather_from_coords",
+    call_id: "backend",
     arguments: '{"latitude":1,"longitude":2}',
   };
   t.mock.method(global, "fetch", async () => Response.json({ current: { temperature_2m: 18 } }));
-  model.receive({ type: "response.done", response: { status: "completed", output: [manual, backend] } });
-  const answer = (call_id) => frontend.receive({
-    type: "conversation.item.create",
-    item: { type: "function_call_output", call_id, output: "true" },
+  model.receive({
+    type: "response.done",
+    response: { status: "completed", output: [manual, backend] },
   });
+  const answer = (call_id) =>
+    frontend.receive({
+      type: "conversation.item.create",
+      item: { type: "function_call_output", call_id, output: "true" },
+    });
   answer("backend");
   answer("manual");
   answer("manual");
   frontend.receive({ type: "response.create" });
   assert.equal(model.sent.at(-1).item.call_id, "manual");
   await new Promise(setImmediate);
-  assert.deepEqual(model.sent.slice(2).map((e) => e.item?.call_id || e.type),
-    ["manual", "backend", "response.create"]);
+  assert.deepEqual(
+    model.sent.slice(2).map((e) => e.item?.call_id || e.type),
+    ["manual", "backend", "response.create"]
+  );
 });
 
 test("interrupted tools cannot trigger a response during the next turn", async (t) => {
   const { model, phone } = connect(t);
-  model.receive({ type: "session.updated" });
+  accept(model);
   phone.receive({ event: "media" });
   phone.receive({ event: "media", media: { timestamp: "bad", payload } });
   const item = {
-    type: "function_call", status: "completed", call_id: "weather",
-    name: "get_weather_from_coords", arguments: '{"latitude":1,"longitude":2}',
+    type: "function_call",
+    status: "completed",
+    call_id: "weather",
+    name: "get_weather_from_coords",
+    arguments: '{"latitude":1,"longitude":2}',
   };
   t.mock.method(global, "fetch", async () => Response.json({ current: { temperature_2m: 18 } }));
   model.receive({ type: "response.done", response: { status: "completed", output: [item] } });
@@ -226,11 +261,20 @@ test("interrupted tools cannot trigger a response during the next turn", async (
 
 test("the panel ignores cancelled responses and retires unanswered tools on interruption", () => {
   let items = [];
-  const receive = (ev) => handleRealtimeEvent(ev, (fn) => { items = fn(items); });
-  const output = [{
-    id: "item", type: "function_call", status: "completed", call_id: "ping",
-    name: "ping_no_args", arguments: "{}",
-  }];
+  const receive = (ev) =>
+    handleRealtimeEvent(ev, (fn) => {
+      items = fn(items);
+    });
+  const output = [
+    {
+      id: "item",
+      type: "function_call",
+      status: "completed",
+      call_id: "ping",
+      name: "ping_no_args",
+      arguments: "{}",
+    },
+  ];
   receive({ type: "response.done", response: { status: "cancelled", output } });
   assert.equal(items.length, 0);
   receive({ type: "response.done", response: { status: "completed", output } });
@@ -239,4 +283,431 @@ test("the panel ignores cancelled responses and retires unanswered tools on inte
   assert.equal(items[0].status, "cancelled");
   receive({ type: "conversation.item.input_audio_transcription.failed", item_id: "caller" });
   assert.equal(items[1].content[0].text, "Transcript unavailable");
+});
+
+const speech = { type: "input_audio_buffer.speech_started", item_id: "next" };
+const mark = (name) => ({ event: "mark", mark: { name } });
+const done = (id, output) => ({
+  type: "response.done",
+  response: { id, status: "completed", output },
+});
+const manual = {
+  id: "tool",
+  name: "ping_no_args",
+  type: "function_call",
+  status: "completed",
+  call_id: "ping",
+  arguments: "{}",
+};
+const weather = {
+  ...manual,
+  id: "backend",
+  call_id: "weather",
+  name: "get_weather_from_coords",
+  arguments: '{"latitude":1,"longitude":2}',
+};
+const answer = {
+  type: "conversation.item.create",
+  item: { type: "function_call_output", call_id: "ping", output: "ok" },
+};
+const tick = () => new Promise(setImmediate);
+
+test("saved config survives a logs reconnect before hangup and stale callbacks", (t) => {
+  const { phone, frontend, model } = connect(t);
+  accept(model);
+  const tools = [{ type: "function", name: "ping_no_args" }];
+  const custom = { ...config, tools, instructions: "Check a reservation." };
+  frontend.receive({ type: "session.update", session: custom });
+  accept(model);
+  frontend.close();
+  const logs = new Socket();
+  handleFrontendConnection(logs);
+  assert.deepEqual(logs.sent[0].config, custom);
+  phone.receive({ event: "stop" });
+  const second = new Socket();
+  handleCallConnection(second, () => openRealtime("fixture"));
+  second.receive(start);
+  const next = Socket.model;
+  phone.close();
+  model.close();
+  model.receive(delta);
+  frontend.receive({ type: "session.update", session: config });
+  next.readyState = 1;
+  next.emit("open");
+  const { audio, instructions, tools: schemas } = next.sent[0].session;
+  assert.deepEqual(
+    [audio.output.voice, instructions, schemas],
+    ["coral", custom.instructions, tools]
+  );
+  assert.equal(second.sent.length, 0);
+  second.close();
+  logs.close();
+});
+
+test("queues edits behind setup and acknowledges only accepted settings", (t) => {
+  const { frontend, model } = connect(t);
+  const edited = { ...config, instructions: "Updated" };
+  frontend.receive({ type: "session.update", session: edited });
+  assert.equal(model.sent.length, 1);
+  accept(model);
+  assert.equal(model.sent.at(-1).session.instructions, edited.instructions);
+  assert.deepEqual(frontend.sent.at(-1).config, config);
+  accept(model);
+  assert.deepEqual(frontend.sent.at(-1).config, edited);
+  model.receive(delta);
+  frontend.receive({ type: "session.update", session: { ...edited, voice: "ash" } });
+  assert.equal(model.sent.at(-1).session.audio.output.voice, undefined);
+  accept(model);
+  assert.equal(frontend.sent.at(-1).config.voice, "ash");
+});
+
+test("barge-in truncates the preamble and unheard reply separately, regardless of inbound clock", (t) => {
+  const { phone, model } = connect(t);
+  accept(model);
+  model.receive({ ...delta, item_id: "preamble", response_id: "a" });
+  model.receive({
+    ...delta,
+    item_id: "preamble",
+    response_id: "a",
+    delta: Buffer.alloc(7840, 255).toString("base64"),
+  });
+  model.receive(done("a", [manual]));
+  phone.receive(mark("1"));
+  model.receive({ ...delta, item_id: "answer", response_id: "b" });
+  phone.receive(media("9000"));
+  model.receive(speech);
+  assert.deepEqual(
+    model.sent
+      .filter((e) => e.type === "conversation.item.truncate")
+      .map((e) => [e.item_id, e.content_index, e.audio_end_ms]),
+    [
+      ["preamble", 0, 20],
+      ["answer", 0, 0],
+    ]
+  );
+  const before = phone.sent.length;
+  model.receive(speech);
+  model.receive({ ...delta, item_id: "preamble" });
+  model.receive({ ...delta, item_id: "answer", response_id: "b" });
+  model.receive({ ...delta, item_id: "other", response_id: "b" });
+  assert.equal(phone.sent.length, before);
+  assert.equal(phone.sent.filter((e) => e.event === "clear").length, 1);
+  model.receive({ ...delta, item_id: "fresh", response_id: "c" });
+  for (const e of phone.sent.slice(0, before)) if (e.mark) phone.receive(e);
+  model.receive(speech);
+  assert.equal(model.sent.at(-1).item_id, "fresh");
+  assert.equal(model.sent.at(-1).audio_end_ms, 0);
+});
+
+test("acknowledged audio survives a stalled media clock and duplicate or unknown marks", (t) => {
+  const { phone, model } = connect(t);
+  accept(model);
+  for (let i = 0; i < 3; i++) model.receive(delta);
+  for (const name of ["2", "2", "unknown", "1"]) phone.receive(mark(name));
+  model.receive(speech);
+  assert.equal(model.sent.at(-1).audio_end_ms, 40);
+});
+
+test("synthetic one-second 8 kHz PCMU sweep is byte exact across setup and irregular output chunks", (t) => {
+  const { phone, model, frontend } = connect(t);
+  const pcmu = Buffer.from(
+    Array.from({ length: 8000 }, (_, i) => {
+      const sample =
+        i < 800 || i >= 7200
+          ? 0
+          : Math.round(15000 * Math.sin((2 * Math.PI * (350 + i / 40) * i) / 8000));
+      const n = Math.min(Math.abs(sample), 32635) + 132;
+      const e = Math.floor(Math.log2(n)) - 7;
+      return (sample < 0 ? 127 : 255) ^ ((e << 4) | ((n >> (e + 3)) & 15));
+    })
+  );
+  for (let offset = 160; offset < pcmu.length; offset += 160) {
+    if (offset === 13 * 160) {
+      assert.equal(model.sent.length, 1);
+      accept(model);
+    }
+    phone.receive({
+      event: "media",
+      media: {
+        timestamp: offset / 8,
+        payload: pcmu.subarray(offset, offset + 160).toString("base64"),
+      },
+    });
+  }
+  assert.deepEqual(
+    Buffer.concat(model.sent.slice(1).map((e) => Buffer.from(e.audio, "base64"))),
+    pcmu
+  );
+  for (let i = 0; i < pcmu.length; i += 713) {
+    model.receive({ ...delta, delta: pcmu.subarray(i, i + 713).toString("base64") });
+  }
+  const output = phone.sent
+    .filter((e) => e.event === "media")
+    .map((e) => Buffer.from(e.media.payload, "base64"));
+  assert.deepEqual(Buffer.concat(output), pcmu);
+  assert.ok(output.every((b) => b.length <= 320));
+  assert.equal(
+    new Set(phone.sent.filter((e) => e.mark).map((e) => e.mark.name)).size,
+    output.length
+  );
+  assert.ok(!frontend.sent.some((e) => e.type === delta.type));
+});
+
+for (const fault of [
+  "input",
+  "output",
+  "transcriber",
+  "vad",
+  "missing",
+  "overflow",
+  "malformed",
+  "timeout",
+]) {
+  test("fails closed on bad setup or audio: " + fault, (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { model, phone, frontend } = connect(t);
+    const session = structuredClone(model.sent[0].session);
+    switch (fault) {
+      case "input":
+      case "output":
+        session.audio[fault].format.type = "audio/pcm";
+        break;
+      case "transcriber":
+        session.audio.input.transcription = null;
+        break;
+      case "vad":
+        session.audio.input.turn_detection.interrupt_response = false;
+        break;
+      case "missing":
+        delete session.audio;
+        break;
+      case "overflow":
+        phone.receive({
+          event: "media",
+          media: { timestamp: 20, payload: Buffer.alloc(39840).toString("base64") },
+        });
+        assert.equal(model.readyState, 1);
+        phone.receive(media(5000));
+        break;
+      case "malformed":
+        phone.receive({ event: "media", media: { timestamp: 20, payload: "!!!" } });
+        break;
+      case "timeout":
+        t.mock.timers.tick(5001);
+        break;
+    }
+    model.receive({ type: "session.updated", session });
+    assert.equal(model.sent.length, 1);
+    assert.equal(phone.readyState, 3);
+    assert.equal(model.readyState, 3);
+    assert.ok(frontend.sent.at(-1).error);
+  });
+}
+
+test("rejects bad Twilio format before opening a model and stop closes a connecting peer", () => {
+  const bad = new Socket();
+  handleCallConnection(bad, () => assert.fail("must reject stereo"));
+  bad.receive({
+    event: "start",
+    start: { ...start.start, mediaFormat: { ...format, channels: 2 } },
+  });
+  assert.equal(bad.readyState, 3);
+  const phone = new Socket();
+  handleCallConnection(phone, () => openRealtime("fixture"));
+  phone.receive(start);
+  const model = Socket.model;
+  assert.equal(model.readyState, 0);
+  phone.receive({ event: "stop" });
+  model.emit("open");
+  assert.equal(model.readyState, 3);
+  assert.equal(model.sent.length, 0);
+});
+
+test("a second call cannot evict the first; model failure ends only the active call", (t) => {
+  const { phone, model } = connect(t);
+  const extra = new Socket();
+  handleCallConnection(extra, () => assert.fail());
+  assert.equal(extra.readyState, 3);
+  assert.equal(phone.readyState, 1);
+  model.emit("error", new Error("disconnected"));
+  assert.equal(phone.readyState, 3);
+  assert.equal(model.readyState, 3);
+});
+
+test("replayed completion executes one handler and one continuation, even across responses", async (t) => {
+  const { model } = connect(t);
+  accept(model);
+  const fetch = t.mock.method(global, "fetch", async () =>
+    Response.json({ current: { temperature_2m: 19 } })
+  );
+  model.receive(done("r", [weather, weather]));
+  await tick();
+  model.receive(done("r", [weather]));
+  model.receive(done("other", [weather]));
+  await tick();
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(
+    model.sent.slice(2).map((e) => e.type),
+    ["conversation.item.create", "response.create"]
+  );
+});
+
+test("manual tools survive a disconnect and unanswered tools expire once", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { model, frontend } = connect(t);
+  accept(model);
+  frontend.close();
+  model.receive(done("r", [manual]));
+  const logs = new Socket();
+  handleFrontendConnection(logs);
+  assert.deepEqual(logs.sent.at(-1).manual, [manual]);
+  t.mock.timers.tick(30001);
+  logs.receive(answer);
+  assert.match(model.sent[2].item.output, /timed out/);
+  assert.deepEqual(
+    model.sent.slice(2).map((e) => e.type),
+    ["conversation.item.create", "response.create"]
+  );
+  logs.close();
+});
+
+test("backend exceptions and invalid arguments are reported without leaking details", async (t) => {
+  const { model } = connect(t);
+  accept(model);
+  const request = t.mock.method(global, "fetch", async () => {
+    throw new Error("sensitive");
+  });
+  model.receive(done("r", [weather, { ...weather, call_id: "bad", arguments: "{" }]));
+  await tick();
+  assert.equal(request.mock.callCount(), 1);
+  assert.equal(
+    model.sent.filter((e) => e.item?.output === '{"error":"Tool execution failed"}').length,
+    2
+  );
+  assert.equal(model.sent.at(-1).type, "response.create");
+});
+
+test("hangup aborts in-flight work and discards a late manual answer", async (t) => {
+  const { model, phone, frontend } = connect(t);
+  accept(model);
+  let signal;
+  t.mock.method(
+    global,
+    "fetch",
+    (_, init) =>
+      new Promise((_, reject) => {
+        signal = init.signal;
+        signal.addEventListener("abort", () => reject(new Error("aborted")));
+      })
+  );
+  model.receive(done("r", [weather, manual]));
+  await tick();
+  phone.close();
+  frontend.receive(answer);
+  await tick();
+  assert.equal(signal.aborted, true);
+  assert.equal(model.sent.length, 2);
+});
+
+test("reverse transcription completions, duplicates and late deltas cannot corrupt order or revive a truncated reply", () => {
+  let items = [];
+  const receive = (ev) =>
+    handleRealtimeEvent(ev, (fn) => {
+      items = fn(items);
+    });
+  for (const id of ["a", "b"]) {
+    receive({ ...speech, item_id: id });
+    receive({ type: "input_audio_buffer.committed", item_id: id });
+  }
+  for (const id of ["b", "a", "a"]) {
+    receive({
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: id,
+      transcript: id,
+    });
+  }
+  const end = {
+    type: "response.output_audio_transcript.done",
+    item_id: "x",
+    response_id: "r",
+    transcript: "Unheard",
+  };
+  receive(end);
+  receive({ type: "response.done", response: { id: "r", status: "cancelled" } });
+  receive({ type: "conversation.item.truncated", item_id: "x" });
+  receive(end);
+  receive({ ...end, type: "response.output_audio_transcript.delta", delta: "late" });
+  assert.deepEqual(
+    items.map((i) => [i.id, i.status, i.content[0]?.text]),
+    [
+      ["a", "completed", "a"],
+      ["b", "completed", "b"],
+      ["x", "cancelled", undefined],
+    ]
+  );
+});
+
+test("a rejected live edit keeps the accepted settings and call", (t) => {
+  const { model, frontend, phone } = connect(t);
+  accept(model);
+  frontend.receive({ type: "session.update", session: { ...config, voice: "unknown" } });
+  model.receive({ type: "error", error: { event_id: model.sent.at(-1).event_id } });
+  assert.equal(phone.readyState, 1);
+  const logs = new Socket();
+  handleFrontendConnection(logs);
+  assert.deepEqual(logs.sent[0].config, config);
+  logs.close();
+});
+
+test("VAD before first audio drops a late preamble, transcript and tool completion", (t) => {
+  const { model, frontend, phone } = connect(t);
+  accept(model);
+  model.receive({ type: "response.created", response: { id: "old" } });
+  model.receive(speech);
+  const before = frontend.sent.length;
+  model.receive({ ...delta, response_id: "old" });
+  model.receive({
+    type: "response.output_audio_transcript.done",
+    response_id: "old",
+    item_id: "reply",
+    transcript: "late",
+  });
+  model.receive(done("old", [manual]));
+  frontend.receive(answer);
+  assert.equal(phone.sent.length, 0);
+  assert.equal(frontend.sent.length, before);
+  assert.equal(model.sent.length, 2);
+});
+
+test("repeated barge-ins preserve the acknowledged FIFO prefix over 500 different schedules", () => {
+  const { Playback } = require("../src/playback");
+  const playback = new Playback();
+  let seed = 42;
+  const random = (n) => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n;
+  let old = [];
+  for (let i = 0; i < 500; ++i) {
+    const marks = [];
+    const durations = new Map();
+    const count = random(4) + 1;
+    for (let j = 0; j < count; ++j) {
+      const item = i + "/" + j,
+        duration = 1 + random(500);
+      durations.set(item, duration);
+      playback.append(item, 0, Buffer.alloc(duration * 8, 255), (payload, name) => {
+        marks.push({ name, item, ms: Buffer.from(payload, "base64").length / 8 });
+      });
+    }
+    for (const m of old) playback.acknowledge(m.name);
+    const heard = random(marks.length + 1);
+    const expected = new Map([...durations.keys()].map((item) => [item, 0]));
+    for (const m of marks.slice(0, heard)) expected.set(m.item, expected.get(m.item) + m.ms);
+    if (heard) playback.acknowledge(marks[heard - 1].name);
+    for (const [id, ms] of expected) if (ms === durations.get(id)) expected.delete(id);
+    assert.deepEqual(
+      playback.interrupt().map((p) => [p.itemId, p.played / 8]),
+      [...expected]
+    );
+    assert.deepEqual(playback.interrupt(), []);
+    old = marks;
+  }
 });

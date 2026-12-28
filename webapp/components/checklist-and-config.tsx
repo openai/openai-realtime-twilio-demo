@@ -46,7 +46,7 @@ export default function ChecklistAndConfig({
 
   const appendedTwimlUrl = publicUrl ? `${publicUrl}/twiml` : "";
   const isWebhookMismatch =
-    appendedTwimlUrl && currentVoiceUrl && appendedTwimlUrl !== currentVoiceUrl;
+    appendedTwimlUrl && appendedTwimlUrl !== currentVoiceUrl;
 
   useEffect(() => {
     let polling = true;
@@ -77,7 +77,7 @@ export default function ChecklistAndConfig({
         // 3. Check local server & public URL
         let foundPublicUrl = "";
         try {
-          const resLocal = await fetch("http://localhost:8081/public-url");
+          const resLocal = await fetch("http://127.0.0.1:8081/public-url");
           if (resLocal.ok) {
             const pubData = await resLocal.json();
             foundPublicUrl = pubData?.publicUrl || "";

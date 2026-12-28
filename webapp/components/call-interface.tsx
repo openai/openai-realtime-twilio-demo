@@ -3,84 +3,138 @@
 import React, { useState, useEffect } from "react";
 import TopBar from "@/components/top-bar";
 import ChecklistAndConfig from "@/components/checklist-and-config";
-import SessionConfigurationPanel from "@/components/session-configuration-panel";
+import SessionConfigurationPanel, { Config } from "@/components/session-configuration-panel";
 import Transcript from "@/components/transcript";
 import FunctionCallsPanel from "@/components/function-calls-panel";
 import { Item } from "@/components/types";
 import handleRealtimeEvent from "@/lib/handle-realtime-event";
 import PhoneNumberChecklist from "@/components/phone-number-checklist";
+import { Button } from "@/components/ui/button";
 
-const CallInterface = () => {
+const CallInterface = ({ demo = false }: { demo?: boolean }) => {
   const [selectedPhoneNumber, setSelectedPhoneNumber] = useState("");
-  const [allConfigsReady, setAllConfigsReady] = useState(false);
+  const [allConfigsReady, setAllConfigsReady] = useState(demo);
   const [items, setItems] = useState<Item[]>([]);
-  const [callStatus, setCallStatus] = useState("disconnected");
+  const [active, setActive] = useState(false);
+  const [saved, setSaved] = useState<Config>();
+  const [error, setError] = useState("");
   const [ws, setWs] = useState<WebSocket | null>(null);
+  const address = demo ? "127.0.0.1:8083" : "127.0.0.1:8082";
 
   useEffect(() => {
-    if (allConfigsReady && !ws) {
-      const newWs = new WebSocket("ws://localhost:8081/logs");
+    if (!allConfigsReady) return;
+    let socket: WebSocket;
+    let retry: ReturnType<typeof setTimeout>;
+    let disposed = false;
 
-      newWs.onopen = () => {
-        console.log("Connected to logs websocket");
-        setCallStatus("connected");
-      };
-
-      newWs.onmessage = (event) => {
+    function connect() {
+      socket = new WebSocket(`ws://${address}/logs`);
+      socket.onmessage = (event) => {
+        if (disposed) return;
         const data = JSON.parse(event.data);
+        if (data.type === "bridge.ready") {
+          setWs(socket);
+          setActive(data.active);
+          setError("");
+        }
+        if (data.type === "bridge.ready" || data.type === "bridge.saved") {
+          setSaved(data.config);
+        }
+        if (data.type === "session.created" || data.type === "bridge.saved") setError("");
+        if (data.type === "session.created") setActive(true);
+        if (data.type === "bridge.ended") setActive(false);
+        if (data.type === "error") setError(data.error?.message || "Realtime error");
+        if (data.type === "bridge.ended" && data.error) setError(data.error);
         handleRealtimeEvent(data, setItems);
       };
-
-      newWs.onclose = () => {
-        console.log("Logs websocket disconnected");
+      socket.onclose = (event) => {
+        if (disposed) return;
         setWs(null);
-        setCallStatus("disconnected");
+        if (event.code === 4001) {
+          setError("Control moved to another tab. Reload to reconnect.");
+          return;
+        }
+        retry = setTimeout(connect, 1500);
       };
-
-      setWs(newWs);
     }
-  }, [allConfigsReady, ws]);
+    connect();
+    return () => {
+      disposed = true;
+      clearTimeout(retry);
+      socket.close();
+      setWs(null);
+    };
+  }, [allConfigsReady, address]);
 
   return (
     <div className="h-screen bg-white flex flex-col">
-      <ChecklistAndConfig
-        ready={allConfigsReady}
-        setReady={setAllConfigsReady}
-        selectedPhoneNumber={selectedPhoneNumber}
-        setSelectedPhoneNumber={setSelectedPhoneNumber}
-      />
+      {!demo && (
+        <ChecklistAndConfig
+          ready={allConfigsReady}
+          setReady={setAllConfigsReady}
+          selectedPhoneNumber={selectedPhoneNumber}
+          setSelectedPhoneNumber={setSelectedPhoneNumber}
+        />
+      )}
       <TopBar />
-      <div className="flex-grow p-4 h-full overflow-hidden flex flex-col">
+      {error && (
+        <p role="alert" className="px-4 py-2 text-red-700">
+          {error}
+        </p>
+      )}
+      {allConfigsReady && !ws && !error && (
+        <p role="status" className="px-4 py-2 text-muted-foreground">
+          {demo
+            ? "Waiting for the local simulator. Run npm run demo in websocket-server."
+            : "Reconnecting to the bridge…"}
+        </p>
+      )}
+      <div className="flex-grow p-4 min-h-0 flex flex-col">
         <div className="grid grid-cols-12 gap-4 h-full">
-          {/* Left Column */}
           <div className="col-span-3 flex flex-col h-full overflow-hidden">
-            <SessionConfigurationPanel
-              callStatus={callStatus}
-              onSave={(config) => {
-                if (ws && ws.readyState === WebSocket.OPEN) {
-                  const updateEvent = {
-                    type: "session.update",
-                    session: {
-                      ...config,
-                    },
-                  };
-                  ws.send(JSON.stringify(updateEvent));
-                }
-              }}
-            />
+            {saved && (
+              <SessionConfigurationPanel
+                address={address}
+                saved={saved}
+                connected={!!ws}
+                onSave={(config) => {
+                  if (ws?.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({ type: "session.update", session: config }));
+                  }
+                }}
+              />
+            )}
           </div>
-
-          {/* Middle Column: Transcript */}
           <div className="col-span-6 flex flex-col gap-4 h-full overflow-hidden">
-            <PhoneNumberChecklist
-              selectedPhoneNumber={selectedPhoneNumber}
-              allConfigsReady={allConfigsReady}
-              setAllConfigsReady={setAllConfigsReady}
-            />
+            {demo ? (
+              <div className="rounded-xl border p-4 flex flex-wrap items-center gap-2">
+                <div className="mr-auto">
+                  <strong>Offline demo</strong>
+                  <p className="text-sm text-muted-foreground" role="status">
+                    {active ? "Simulation running" : "Ready to simulate a call"}
+                  </p>
+                </div>
+                {["Start", "Interrupt", "Tool", "End"].map((action) => (
+                  <Button
+                    key={action}
+                    size="sm"
+                    variant={action === "Start" ? "default" : "outline"}
+                    disabled={!ws || (action !== "Start" && !active)}
+                    onClick={() => ws?.send(JSON.stringify({ type: "demo", action }))}
+                  >
+                    {action}
+                  </Button>
+                ))}
+              </div>
+            ) : (
+              <PhoneNumberChecklist
+                selectedPhoneNumber={selectedPhoneNumber}
+                allConfigsReady={allConfigsReady}
+                setAllConfigsReady={setAllConfigsReady}
+              />
+            )}
             <Transcript items={items} />
           </div>
-
-          {/* Right Column: Function Calls */}
           <div className="col-span-3 flex flex-col h-full overflow-hidden">
             <FunctionCallsPanel items={items} ws={ws} />
           </div>

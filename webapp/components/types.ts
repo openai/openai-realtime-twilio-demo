@@ -1,6 +1,9 @@
 export type Item = {
   id: string;
-  object: string; // e.g. "realtime.item"
+  object: string;
+  response_id?: string;
+  previous_item_id?: string | null;
+  manual?: boolean; // e.g. "realtime.item"
   type: "message" | "function_call" | "function_call_output";
   timestamp?: string;
   status?: "running" | "completed" | "cancelled";

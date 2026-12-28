@@ -1,5 +1,7 @@
 import twilioClient from "@/lib/twilio";
 
+export const dynamic = "force-dynamic";
+
 export async function GET() {
   if (!twilioClient) {
     return Response.json(
@@ -25,7 +27,7 @@ export async function POST(req: Request) {
   const { phoneNumberSid, voiceUrl } = await req.json();
   const incomingPhoneNumber = await twilioClient
     .incomingPhoneNumbers(phoneNumberSid)
-    .update({ voiceUrl });
+    .update({ voiceUrl, voiceMethod: "POST" });
 
   return Response.json(incomingPhoneNumber);
 }

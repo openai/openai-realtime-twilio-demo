@@ -11,10 +11,7 @@ type FunctionCallsPanelProps = {
   ws?: WebSocket | null; // pass down ws from parent
 };
 
-const FunctionCallsPanel: React.FC<FunctionCallsPanelProps> = ({
-  items,
-  ws,
-}) => {
+const FunctionCallsPanel: React.FC<FunctionCallsPanelProps> = ({ items, ws }) => {
   const [responses, setResponses] = useState<Record<string, string>>({});
 
   // Filter function_call items
@@ -57,22 +54,21 @@ const FunctionCallsPanel: React.FC<FunctionCallsPanelProps> = ({
   return (
     <Card className="flex flex-col h-full">
       <CardHeader className="space-y-1.5 pb-0">
-        <CardTitle className="text-base font-semibold">
-          Function Calls
-        </CardTitle>
+        <CardTitle className="text-base font-semibold">Function Calls</CardTitle>
       </CardHeader>
       <CardContent className="flex-1 p-4">
         <ScrollArea className="h-full">
           <div className="space-y-4">
             {functionCallsWithStatus.map((call) => (
-              <div
-                key={call.id}
-                className="rounded-lg border bg-card p-4 space-y-3"
-              >
+              <div key={call.id} className="rounded-lg border bg-card p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="font-medium text-sm">{call.name}</h3>
                   <Badge variant={call.completed ? "default" : "secondary"}>
-                    {call.completed ? "Completed" : call.status === "cancelled" ? "Cancelled" : "Pending"}
+                    {call.completed
+                      ? "Completed"
+                      : call.status === "cancelled"
+                        ? "Cancelled"
+                        : "Pending"}
                   </Badge>
                 </div>
 
@@ -80,29 +76,26 @@ const FunctionCallsPanel: React.FC<FunctionCallsPanelProps> = ({
                   {call.arguments}
                 </div>
 
-                {call.status === "cancelled" ? null : !call.completed ? (
+                {call.status === "cancelled" ||
+                (!call.manual && !call.completed) ? null : !call.completed ? (
                   <div className="space-y-2">
                     <Input
                       placeholder="Enter response"
                       value={responses[call.call_id || ""] || ""}
-                      onChange={(e) =>
-                        handleChange(call.call_id || "", e.target.value)
-                      }
+                      onChange={(e) => handleChange(call.call_id || "", e.target.value)}
                     />
                     <Button
                       variant="outline"
                       size="sm"
                       onClick={() => handleSubmit(call)}
-                      disabled={!responses[call.call_id || ""]}
+                      disabled={ws?.readyState !== WebSocket.OPEN || !responses[call.call_id || ""]}
                       className="w-full"
                     >
                       Submit Response
                     </Button>
                   </div>
                 ) : (
-                  <div className="text-sm rounded-md bg-muted p-3">
-                    {call.response}
-                  </div>
+                  <div className="text-sm rounded-md bg-muted p-3">{call.response}</div>
                 )}
               </div>
             ))}
