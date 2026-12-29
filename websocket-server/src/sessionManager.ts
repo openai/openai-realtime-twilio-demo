@@ -119,6 +119,7 @@ class Call {
   private turn = 0;
   // Restore caller order across panel gaps without retaining transcript text.
   readonly pendingCallers = new Set<string>();
+  private settledCallers = new Set<string>();
   readonly tools = new Tools(
     (event) => send(this.model, event),
     () => send(this.model, {
@@ -323,11 +324,14 @@ class Call {
         if (event.response_id) this.active.add(event.response_id);
         break;
       case "input_audio_buffer.committed":
+        // A replayed commit must not create a new placeholder after reconnect.
+        if (this.settledCallers.has(event.item_id)) return;
         if (event.item_id) this.pendingCallers.add(event.item_id);
         break;
       case "conversation.item.input_audio_transcription.completed":
       case "conversation.item.input_audio_transcription.failed":
         this.pendingCallers.delete(event.item_id);
+        if (event.item_id) this.settledCallers.add(event.item_id);
         break;
       case "input_audio_buffer.speech_started":
         this.turn++;

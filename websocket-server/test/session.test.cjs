@@ -897,6 +897,29 @@ test("reconnect reserves pending caller turns ahead of later replies without rep
   next.close();
 });
 
+test("replayed commits cannot reopen settled callers on reconnect", (t) => {
+  const { model, frontend } = connect(t);
+  accept(model);
+  const commit = item_id => model.receive({ type: "input_audio_buffer.committed", item_id });
+  for (const outcome of ["completed", "failed"]) {
+    commit(outcome);
+    model.receive({
+      type: "conversation.item.input_audio_transcription." + outcome,
+      item_id: outcome,
+      transcript: "Done",
+    });
+  }
+  frontend.close();
+  commit("completed");
+  commit("failed");
+  commit("pending");
+
+  const panel = new Socket();
+  handleFrontendConnection(panel);
+  t.after(() => panel.close());
+  assert.deepEqual(panel.sent[0].pendingCallers, ["pending"]);
+});
+
 test("an output limit preserves spoken text until a real playback interruption", () => {
   let items = [];
   const receive = ev => handleRealtimeEvent(ev, update => { items = update(items); });
