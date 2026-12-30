@@ -2,6 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { once, on } = require("node:events");
 const { createServer } = require("node:http");
+const { brotliCompressSync } = require("node:zlib");
 const { WebSocket, WebSocketServer } = require("ws");
 const twilio = require("twilio");
 const { createGateway } = require("../src/server");
@@ -46,6 +47,29 @@ test("the tunnel only serves signed TwiML and signed call upgrades, never /logs 
   await assert.rejects(handshake(addr, "/logs", headers), /400/);
   await assert.rejects(handshake(addr, "/call?changed=1", headers), /401/);
   await handshake(addr, "/call", headers);
+});
+
+test("the gateway rejects compressed and oversized forms without exposing parser errors", async (t) => {
+  const addr = await listen(t, createGateway(origin, token, "fixture"));
+  const post = (body, encoding = "identity") =>
+    fetch(`http://${addr}/twiml`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "content-encoding": encoding,
+        "x-twilio-signature": signature("/twiml", { From: "fixture" }),
+      },
+      body,
+    });
+
+  const form = "From=fixture";
+  const compressed = await post(brotliCompressSync(form), "br");
+  assert.equal(compressed.status, 415);
+  assert.equal(await compressed.text(), "Unsupported Media Type");
+  const oversized = await post("From=" + "x".repeat(102400));
+  assert.equal(oversized.status, 413);
+  assert.equal(await oversized.text(), "Payload Too Large");
+  assert.equal((await post(form)).status, 200);
 });
 
 // Buffer messages from the moment a socket connects, including back-to-back
