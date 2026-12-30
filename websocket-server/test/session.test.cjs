@@ -985,6 +985,39 @@ test("transcription corrections and other content parts survive replay of the or
   assert.deepEqual(frontend.sent.slice(before), [first, correction, part]);
 });
 
+test("a reused event ID cannot hide a different caller item or content part", (t) => {
+  const { model, frontend } = connect(t);
+  accept(model);
+  const first = { type: "conversation.item.input_audio_transcription.completed",
+    event_id: "shared", item_id: "a", content_index: 0, transcript: "First" };
+  const part = { ...first, content_index: 1, transcript: "Next" };
+  const second = { ...first, item_id: "b", transcript: "Second" };
+  model.receive({ type: "input_audio_buffer.committed", item_id: "b" });
+  const before = frontend.sent.length;
+  for (const event of [first, part, second, first, second]) model.receive(event);
+  assert.deepEqual(frontend.sent.slice(before), [first, part, second]);
+  const panel = new Socket();
+  handleFrontendConnection(panel);
+  t.after(() => panel.close());
+  assert.deepEqual(panel.sent[0].pendingCallers, []);
+});
+
+test("invalid transcription indexes cannot settle a caller or consume its event ID", (t) => {
+  const { model, frontend } = connect(t);
+  accept(model);
+  const result = { type: "conversation.item.input_audio_transcription.completed",
+    event_id: "result", item_id: "a", transcript: "Done" };
+  model.receive({ type: "input_audio_buffer.committed", item_id: "a" });
+  const before = frontend.sent.length;
+  for (const content_index of [-1, 0.5, "0", {}, []]) model.receive({ ...result, content_index });
+  model.receive({ type: "input_audio_buffer.committed", item_id: "a" });
+  model.receive({ ...result, content_index: 0 });
+  assert.deepEqual(frontend.sent.slice(before), [
+    { type: "input_audio_buffer.committed", item_id: "a" },
+    { ...result, content_index: 0 },
+  ]);
+});
+
 test("without event IDs, each transcription outcome and content part reaches the panel once", (t) => {
   const { model, frontend } = connect(t);
   accept(model);

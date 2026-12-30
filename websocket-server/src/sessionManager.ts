@@ -333,11 +333,12 @@ class Call {
       case "conversation.item.input_audio_transcription.completed":
       case "conversation.item.input_audio_transcription.failed": {
         if (typeof event.item_id !== "string" || !event.item_id) return;
-        // A correction has a new event ID. The offline demo omits event IDs,
-        // so distinguish its results by caller, content part and outcome.
-        const key = typeof event.event_id === "string" && event.event_id
-          ? "event:" + event.event_id
-          : JSON.stringify([event.item_id, event.content_index ?? 0, event.type]);
+        const index = event.content_index ?? 0;
+        if (!Number.isSafeInteger(index) || index < 0) return;
+        // Scope replay detection to the part. Corrections have new event IDs,
+        // while the offline demo omits IDs and sends one result per outcome.
+        const eventId = typeof event.event_id === "string" ? event.event_id : "";
+        const key = JSON.stringify([event.item_id, index, event.type, eventId]);
         if (this.seenTranscriptions.has(key)) return;
         this.seenTranscriptions.add(key);
         this.pendingCallers.delete(event.item_id);
