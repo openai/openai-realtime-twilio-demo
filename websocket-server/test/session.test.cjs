@@ -920,6 +920,116 @@ test("replayed commits cannot reopen settled callers on reconnect", (t) => {
   assert.deepEqual(panel.sent[0].pendingCallers, ["pending"]);
 });
 
+for (const outcome of ["completed", "failed"]) {
+  test("replaying a " + outcome + " transcription cannot put the caller after the answer", (t) => {
+    const { model, frontend } = connect(t);
+    accept(model);
+    const commit = { type: "input_audio_buffer.committed", item_id: "q" };
+    const result = {
+      type: "conversation.item.input_audio_transcription." + outcome,
+      item_id: "q", event_id: "result-q", content_index: 0,
+      ...(outcome === "completed" ? { transcript: "Question" } : { error: { message: "Failed" } }),
+    };
+    model.receive(commit);
+    model.receive(result);
+    assert.deepEqual(frontend.sent.at(-1), result);
+    frontend.close();
+
+    const panel = new Socket();
+    handleFrontendConnection(panel);
+    t.after(() => panel.close());
+    assert.deepEqual(panel.sent[0].pendingCallers, []);
+    model.receive(commit);
+    model.receive({ type: "response.output_audio_transcript.done",
+      item_id: "answer", response_id: "r", transcript: "Live answer" });
+    model.receive(result);
+
+    let items = [];
+    for (const ev of panel.sent) {
+      handleRealtimeEvent(ev, update => { items = typeof update === "function" ? update(items) : update; });
+    }
+    assert.deepEqual(items.map(item => item.content[0].text), ["Live answer"]);
+  });
+}
+
+test("replaying whole caller turns in reverse cannot restore history or interrupt a live reply", (t) => {
+  const { model, frontend } = connect(t);
+  accept(model);
+  const turn = (item_id, previous_item_id) => {
+    model.receive({ type: "input_audio_buffer.speech_started", item_id });
+    model.receive({ type: "input_audio_buffer.committed", item_id, previous_item_id });
+    model.receive({ type: "conversation.item.input_audio_transcription.completed",
+      item_id, transcript: item_id });
+  };
+  frontend.close();
+  turn("e");
+  turn("f", "e");
+  const panel = new Socket();
+  handleFrontendConnection(panel);
+  t.after(() => panel.close());
+  model.receive({ type: "response.created", response: { id: "live" } });
+  turn("f", "e");
+  turn("e");
+  assert.deepEqual(panel.sent.map(event => event.type), ["bridge.ready", "response.created"]);
+});
+
+test("transcription corrections and other content parts survive replay of the original event", (t) => {
+  const { model, frontend } = connect(t);
+  accept(model);
+  const first = { type: "conversation.item.input_audio_transcription.completed",
+    item_id: "a", content_index: 0, event_id: "original", transcript: "First" };
+  const correction = { ...first, event_id: "correction", transcript: "Corrected" };
+  const part = { ...first, event_id: "next", content_index: 1, transcript: "Next" };
+  const before = frontend.sent.length;
+  for (const event of [first, correction, first, part, first]) model.receive(event);
+  assert.deepEqual(frontend.sent.slice(before), [first, correction, part]);
+});
+
+test("a reused event ID cannot hide a different caller item or content part", (t) => {
+  const { model, frontend } = connect(t);
+  accept(model);
+  const first = { type: "conversation.item.input_audio_transcription.completed",
+    event_id: "shared", item_id: "a", content_index: 0, transcript: "First" };
+  const part = { ...first, content_index: 1, transcript: "Next" };
+  const second = { ...first, item_id: "b", transcript: "Second" };
+  model.receive({ type: "input_audio_buffer.committed", item_id: "b" });
+  const before = frontend.sent.length;
+  for (const event of [first, part, second, first, second]) model.receive(event);
+  assert.deepEqual(frontend.sent.slice(before), [first, part, second]);
+  const panel = new Socket();
+  handleFrontendConnection(panel);
+  t.after(() => panel.close());
+  assert.deepEqual(panel.sent[0].pendingCallers, []);
+});
+
+test("invalid transcription indexes cannot settle a caller or consume its event ID", (t) => {
+  const { model, frontend } = connect(t);
+  accept(model);
+  const result = { type: "conversation.item.input_audio_transcription.completed",
+    event_id: "result", item_id: "a", transcript: "Done" };
+  model.receive({ type: "input_audio_buffer.committed", item_id: "a" });
+  const before = frontend.sent.length;
+  for (const content_index of [-1, 0.5, "0", {}, []]) model.receive({ ...result, content_index });
+  model.receive({ type: "input_audio_buffer.committed", item_id: "a" });
+  model.receive({ ...result, content_index: 0 });
+  assert.deepEqual(frontend.sent.slice(before), [
+    { type: "input_audio_buffer.committed", item_id: "a" },
+    { ...result, content_index: 0 },
+  ]);
+});
+
+test("without event IDs, each transcription outcome and content part reaches the panel once", (t) => {
+  const { model, frontend } = connect(t);
+  accept(model);
+  const failed = { type: "conversation.item.input_audio_transcription.failed", item_id: "a" };
+  const completed = { type: "conversation.item.input_audio_transcription.completed",
+    item_id: "a", content_index: 0, transcript: "Recovered" };
+  const next = { ...completed, content_index: 1, transcript: "Next" };
+  const before = frontend.sent.length;
+  for (const event of [failed, completed, failed, next, completed]) model.receive(event);
+  assert.deepEqual(frontend.sent.slice(before), [failed, completed, next]);
+});
+
 test("an output limit preserves spoken text until a real playback interruption", () => {
   let items = [];
   const receive = ev => handleRealtimeEvent(ev, update => { items = update(items); });

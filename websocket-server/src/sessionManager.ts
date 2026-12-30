@@ -120,6 +120,7 @@ class Call {
   // Restore caller order across panel gaps without retaining transcript text.
   readonly pendingCallers = new Set<string>();
   private settledCallers = new Set<string>();
+  private readonly seenTranscriptions = new Set<string>();
   readonly tools = new Tools(
     (event) => send(this.model, event),
     () => send(this.model, {
@@ -325,15 +326,27 @@ class Call {
         break;
       case "input_audio_buffer.committed":
         // A replayed commit must not create a new placeholder after reconnect.
+        if (typeof event.item_id !== "string" || !event.item_id) return;
         if (this.settledCallers.has(event.item_id)) return;
-        if (event.item_id) this.pendingCallers.add(event.item_id);
+        this.pendingCallers.add(event.item_id);
         break;
       case "conversation.item.input_audio_transcription.completed":
-      case "conversation.item.input_audio_transcription.failed":
+      case "conversation.item.input_audio_transcription.failed": {
+        if (typeof event.item_id !== "string" || !event.item_id) return;
+        const index = event.content_index ?? 0;
+        if (!Number.isSafeInteger(index) || index < 0) return;
+        // Scope replay detection to the part. Corrections have new event IDs,
+        // while the offline demo omits IDs and sends one result per outcome.
+        const eventId = typeof event.event_id === "string" ? event.event_id : "";
+        const key = JSON.stringify([event.item_id, index, event.type, eventId]);
+        if (this.seenTranscriptions.has(key)) return;
+        this.seenTranscriptions.add(key);
         this.pendingCallers.delete(event.item_id);
-        if (event.item_id) this.settledCallers.add(event.item_id);
+        this.settledCallers.add(event.item_id);
         break;
+      }
       case "input_audio_buffer.speech_started":
+        if (this.settledCallers.has(event.item_id)) return;
         this.turn++;
         this.tools.cancel();
         this.interrupt();
