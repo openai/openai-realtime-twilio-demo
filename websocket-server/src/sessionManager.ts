@@ -6,6 +6,9 @@ type Config = { voice?: string; instructions?: string; tools?: unknown[] };
 
 const MAX_STARTUP_BYTES = 5 * 8000;
 const SETUP_MS = 5000;
+const VOICES = [
+  "alloy", "ash", "ballad", "cedar", "coral", "echo", "marin", "sage", "shimmer", "verse",
+];
 let frontend: WebSocket | undefined;
 let current: Call | undefined;
 // This demo has one local operator. Keep the last saved settings across
@@ -14,7 +17,7 @@ let saved: Config = {};
 let accepted: Config = {};
 
 function configError(config: Config) {
-  if (config.voice !== undefined && !["ash", "ballad", "coral", "sage", "verse"].includes(config.voice))
+  if (config.voice !== undefined && !VOICES.includes(config.voice))
     return "Select a supported voice.";
   if (config.instructions !== undefined && typeof config.instructions !== "string")
     return "Instructions must be text.";
@@ -88,6 +91,7 @@ export function handleFrontendConnection(ws: WebSocket) {
   send(ws, {
     type: "bridge.ready",
     config: saved,
+    voices: VOICES,
     active: !!current,
     manual: current?.tools.manual ?? [],
     pendingCallers: current ? [...current.pendingCallers] : [],

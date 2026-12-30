@@ -86,7 +86,7 @@ test("only the newest tab can control the call and an interruption retires the t
   await endCall(operator);
 });
 
-test("the panel discovers backend tools and restores only saved settings after reload", async ({ page }) => {
+test("the panel discovers backend tools", async ({ page }) => {
   await button(page, "Add Tool").click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("combobox").click();
@@ -94,21 +94,28 @@ test("the panel discovers backend tools and restores only saved settings after r
   await expect(dialog.getByPlaceholder("Enter tool JSON schema")).toHaveValue(/"latitude"/);
   await button(page, "Cancel").click();
   await expect(dialog).toHaveCount(0);
+});
 
-  const voice = page.getByRole("combobox");
-  const newVoice = (await voice.textContent()) === "coral" ? "sage" : "coral";
-  await voice.click();
-  await page.getByRole("option", { name: newVoice }).click();
+test("every built-in voice persists with the saved instructions after reload", async ({ page }) => {
+  const picker = page.getByRole("combobox");
   const instructions = page.getByPlaceholder("Enter instructions");
-  await instructions.fill("Confirm the reservation time.");
-  await expect(button(page, "Save Configuration")).toBeEnabled();
-  await button(page, "Save Configuration").click();
-  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
-  await instructions.fill("An unsaved edit");
-  await expect(page.getByText("Not saved", { exact: true })).toBeVisible();
+  const voices = [
+    "alloy", "ash", "ballad", "cedar", "coral", "echo", "marin", "sage", "shimmer", "verse",
+  ];
 
-  await page.reload();
-  await expect(voice).toHaveText(newVoice);
-  await expect(instructions).toHaveValue("Confirm the reservation time.");
-  await expect(button(page, "Save Configuration")).toBeDisabled();
+  for (const voice of voices) {
+    await picker.click();
+    await expect(page.getByRole("option")).toHaveText(voices);
+    await page.getByRole("option", { name: voice, exact: true }).click();
+    await instructions.fill(`Use ${voice}.`);
+    await button(page, "Save Configuration").click();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    await instructions.fill("An unsaved edit");
+    await expect(page.getByText("Not saved", { exact: true })).toBeVisible();
+
+    await page.reload();
+    await expect(picker).toHaveText(voice);
+    await expect(instructions).toHaveValue(`Use ${voice}.`);
+    await expect(button(page, "Save Configuration")).toBeDisabled();
+  }
 });

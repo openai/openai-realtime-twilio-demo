@@ -21,6 +21,7 @@ export type Config = { instructions?: string; voice?: string; tools?: object[] }
 interface SessionConfigurationPanelProps {
   address: string;
   saved: Config;
+  voices: string[];
   connected: boolean;
   onSave: (config: Config) => void;
 }
@@ -28,6 +29,7 @@ interface SessionConfigurationPanelProps {
 const SessionConfigurationPanel: React.FC<SessionConfigurationPanelProps> = ({
   address,
   saved,
+  voices,
   connected,
   onSave,
 }) => {
@@ -164,7 +166,7 @@ const SessionConfigurationPanel: React.FC<SessionConfigurationPanelProps> = ({
                   <SelectValue placeholder="Select voice" />
                 </SelectTrigger>
                 <SelectContent>
-                  {["ash", "ballad", "coral", "sage", "verse"].map((v) => (
+                  {voices.map((v) => (
                     <SelectItem key={v} value={v}>
                       {v}
                     </SelectItem>
