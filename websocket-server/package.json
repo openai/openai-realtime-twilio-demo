@@ -6,29 +6,27 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/server.js",
-    "dev": "nodemon --watch 'src/**/*' --watch '.env' --ext 'ts,js,xml,env' --exec 'ts-node' src/server.ts",
-    "test": "node --test --require ts-node/register/transpile-only test/*.test.cjs",
-    "demo": "node --require ts-node/register/transpile-only test/demo.cjs"
+    "dev": "nodemon --watch 'src/**/*' --watch '.env' --ext 'ts,js,xml,env' --exec tsx src/server.ts",
+    "test": "tsx --test test/*.test.cjs",
+    "demo": "tsx test/demo.cjs"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@types/node": "^22.0.0",
-    "@types/ws": "^8.5.12",
-    "cors": "^2.8.5",
-    "dotenv": "^16.4.5",
-    "express": "^4.21.2",
-    "httpdispatcher": "^2.2.0",
-    "ts-node": "^10.9.2",
-    "twilio": "^5.13.1",
-    "typescript": "^5.5.4",
-    "ws": "^8.18.0"
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "twilio": "^6.4.1",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
-    "@types/cors": "^2.8.17",
-    "@types/dotenv": "^8.2.0",
-    "@types/express": "^5.0.0",
-    "nodemon": "^2.0.22"
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "nodemon": "^3.1.14",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
   }
 }

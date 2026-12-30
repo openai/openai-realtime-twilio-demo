@@ -6,7 +6,7 @@ Combine OpenAI's Realtime API and Twilio's phone calling capability to build an 
 
 ## Try it offline first
 
-Use Node.js 22 or later. Run each block in a separate terminal from the repository root.
+Use Node.js 22.13 or later. Run each block in a separate terminal from the repository root.
 
 ```sh
 cd websocket-server
