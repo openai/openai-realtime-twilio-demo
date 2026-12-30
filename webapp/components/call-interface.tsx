@@ -80,7 +80,6 @@ const CallInterface = ({ demoPort }: { demoPort?: number }) => {
         <ChecklistAndConfig
           ready={allConfigsReady}
           setReady={setAllConfigsReady}
-          selectedPhoneNumber={selectedPhoneNumber}
           setSelectedPhoneNumber={setSelectedPhoneNumber}
         />
       )}

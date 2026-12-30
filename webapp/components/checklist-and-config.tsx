@@ -24,12 +24,10 @@ import {
 export default function ChecklistAndConfig({
   ready,
   setReady,
-  selectedPhoneNumber,
   setSelectedPhoneNumber,
 }: {
   ready: boolean;
   setReady: (val: boolean) => void;
-  selectedPhoneNumber: string;
   setSelectedPhoneNumber: (val: string) => void;
 }) {
   const [hasCredentials, setHasCredentials] = useState(false);
