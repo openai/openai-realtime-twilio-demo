@@ -86,6 +86,14 @@ test("only the newest tab can control the call and an interruption retires the t
   await endCall(operator);
 });
 
+test("keyboard focus stays visible when forced colors suppress focus rings", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.getByPlaceholder("Enter instructions").press("Tab");
+  const picker = page.getByRole("combobox");
+  await expect(picker).toBeFocused();
+  await expect(picker).not.toHaveCSS("outline-style", "none");
+});
+
 test("the panel discovers backend tools", async ({ page }) => {
   await button(page, "Add Tool").click();
   const dialog = page.getByRole("dialog");
