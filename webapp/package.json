@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "test:e2e": "playwright test",
     "lint": "next lint"
   },
   "dependencies": {
@@ -27,6 +28,7 @@
     "twilio": "^5.2.2"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.1",
     "@types/node": "^20",
     "@types/react": "^18",
     "@types/react-dom": "^18",
