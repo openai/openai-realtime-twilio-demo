@@ -1,7 +1,8 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { once } = require("node:events");
-const { WebSocket } = require("ws");
+const { once, on } = require("node:events");
+const { createServer } = require("node:http");
+const { WebSocket, WebSocketServer } = require("ws");
 const twilio = require("twilio");
 const { createGateway } = require("../src/server");
 const { createPanel } = require("../src/panel");
@@ -9,6 +10,8 @@ const { createPanel } = require("../src/panel");
 const origin = "https://example.invalid";
 const token = "fixture-only";
 const local = "http://localhost:3000";
+const signature = (path, params = {}) =>
+  twilio.getExpectedTwilioSignature(token, origin + path, params);
 
 async function listen(t, server) {
   server.listen(0, "127.0.0.1");
@@ -26,8 +29,6 @@ async function handshake(address, path, headers) {
 
 test("the tunnel only serves signed TwiML and signed call upgrades, never /logs or /tools", async (t) => {
   const addr = await listen(t, createGateway(origin, token, "fixture"));
-  const signature = (path, params = {}) =>
-    twilio.getExpectedTwilioSignature(token, origin + path, params);
   const post = (sig, caller = "fixture") =>
     fetch("http://" + addr + "/twiml", {
       method: "POST",
@@ -45,6 +46,96 @@ test("the tunnel only serves signed TwiML and signed call upgrades, never /logs 
   await assert.rejects(handshake(addr, "/logs", headers), /400/);
   await assert.rejects(handshake(addr, "/call?changed=1", headers), /401/);
   await handshake(addr, "/call", headers);
+});
+
+// Buffer messages from the moment a socket connects, including back-to-back
+// media and mark frames that can arrive in a single TCP read.
+function peer(t, socket) {
+  t.after(() => socket.terminate());
+  const messages = on(socket, "message", { close: ["close"] });
+  return {
+    send: (event) => socket.send(JSON.stringify(event)),
+    async read() {
+      const { value } = await messages.next();
+      assert.ok(value, "Socket closed before the expected message");
+      return JSON.parse(value[0]);
+    },
+  };
+}
+
+test("a signed call carries audio through the gateway and tears down both sockets", {
+  timeout: 10000,
+}, async (t) => {
+  const server = createServer();
+  const realtime = new WebSocketServer({ server });
+  const address = await listen(t, server);
+  const gateway = createGateway(origin, token, "fixture", () => new WebSocket("ws://" + address));
+  const gatewayAddr = await listen(t, gateway);
+  const panelAddr = await listen(t, createPanel());
+  const panel = peer(t, new WebSocket(`ws://${panelAddr}/logs`, { origin: local }));
+  assert.equal((await panel.read()).type, "bridge.ready");
+  panel.send({ type: "session.update", session: { voice: "sage" } });
+  assert.equal((await panel.read()).type, "bridge.saved");
+
+  const params = { CallSid: "CA123" };
+  const res = await fetch(`http://${gatewayAddr}/twiml`, {
+    method: "POST",
+    headers: { "x-twilio-signature": signature("/twiml", params) },
+    body: new URLSearchParams(params),
+  });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type"), /text\/xml/);
+  const streamUrl = (await res.text()).match(/<Stream\s+url="([^"]+)"/)?.[1];
+  assert.equal(streamUrl, "wss://example.invalid/call");
+  const path = new URL(streamUrl).pathname;
+  const socket = new WebSocket(`ws://${gatewayAddr}${path}`, {
+    headers: { "x-twilio-signature": signature(path) },
+  });
+  const phone = peer(t, socket);
+  await once(socket, "open");
+  const connected = once(realtime, "connection");
+  const streamSid = "MZ123";
+  const mediaFormat = { encoding: "audio/x-mulaw", sampleRate: 8000, channels: 1 };
+  phone.send({ event: "start", start: { streamSid, mediaFormat } });
+  const audio = Buffer.alloc(160, 0xff).toString("base64");
+  phone.send({ event: "media", streamSid, media: { timestamp: "0", payload: audio } });
+
+  const [modelSocket] = await connected;
+  const model = peer(t, modelSocket);
+  model.send({ type: "session.created" });
+  assert.equal((await panel.read()).type, "session.created");
+  const update = await model.read();
+  assert.equal(update.type, "session.update");
+  assert.equal(update.session.audio.output.voice, "sage");
+  assert.equal(update.session.audio.input.format.type, "audio/pcmu");
+  model.send({ type: "session.updated", session: update.session });
+  assert.deepEqual(await model.read(), { type: "input_audio_buffer.append", audio });
+
+  const payload = Buffer.alloc(320, 0x42).toString("base64");
+  model.send({
+    type: "response.output_audio.delta", response_id: "r1",
+    item_id: "reply", content_index: 0, delta: payload,
+  });
+  assert.deepEqual(await phone.read(), { event: "media", streamSid, media: { payload } });
+  const mark = await phone.read();
+  assert.equal(mark.event, "mark");
+  assert.equal(mark.streamSid, streamSid);
+  assert.ok(mark.mark.name);
+  phone.send(mark);
+  const transcript = {
+    type: "response.output_audio_transcript.done", response_id: "r1",
+    item_id: "reply", transcript: "Welcome!",
+  };
+  model.send(transcript);
+  // The panel gets the transcript, never the raw audio.
+  assert.deepEqual(await panel.read(), transcript);
+  model.send({ type: "response.done", response: { id: "r1", status: "completed", output: [] } });
+  assert.equal((await panel.read()).type, "response.done");
+
+  const closed = Promise.all([once(socket, "close"), once(modelSocket, "close")]);
+  phone.send({ event: "stop", streamSid });
+  assert.deepEqual(await panel.read(), { type: "bridge.ended" });
+  await closed;
 });
 
 test("the panel rejects unknown origins, tunnel hosts and direct call upgrades", async (t) => {

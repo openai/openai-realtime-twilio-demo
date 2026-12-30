@@ -15,7 +15,12 @@ export function openRealtime(apiKey: string) {
   });
 }
 
-export function createGateway(publicUrl: string, token: string, apiKey: string) {
+export function createGateway(
+  publicUrl: string,
+  token: string,
+  apiKey: string,
+  connectRealtime = openRealtime
+) {
   const url = new URL(publicUrl);
   if (url.protocol !== "https:" || url.href !== url.origin + "/" || !token || !apiKey) {
     throw new Error("Set PUBLIC_URL to an HTTPS origin, TWILIO_AUTH_TOKEN and OPENAI_API_KEY");
@@ -56,7 +61,7 @@ export function createGateway(publicUrl: string, token: string, apiKey: string) 
       );
     },
   });
-  streams.on("connection", (ws) => handleCallConnection(ws, () => openRealtime(apiKey)));
+  streams.on("connection", (ws) => handleCallConnection(ws, () => connectRealtime(apiKey)));
   return server;
 }
 

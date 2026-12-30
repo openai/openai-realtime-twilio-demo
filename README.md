@@ -25,6 +25,27 @@ Open [the offline demo](http://127.0.0.1:3000/?demo=1). Click **Start**, then **
 
 The simulator uses the real bridge with scripted peers, silent PCMU frames and a mock reservation lookup on loopback port 8083. No phone, account, microphone, tunnel or API key is needed. You won't hear speech. These checks exercise event handling and playback accounting. Call quality, latency and billing still need validation with a real integration.
 
+## Run the CI checks locally
+
+GitHub Actions builds both packages and runs the tests on pull requests, merge queue entries and pushes to `main`. From the repository root with Node.js 22, run the following in one terminal. Leave loopback ports 3000 and 8783 free for Playwright.
+
+```sh
+cd websocket-server
+npm ci
+npm run build
+npm test
+
+cd ../webapp
+npm ci
+npm run build
+npx playwright install --only-shell chromium
+npm run test:e2e
+```
+
+On Linux, add `--with-deps` to the Playwright install command if browser libraries are missing. Rebuild the web app after changing application code. Playwright starts and stops the production web app and simulator automatically.
+
+The gateway test sends a signed webhook and streams audio over local WebSockets to a simulated Realtime server. Chromium tests cover interruption, hangup, tool replies, tab handoff, reconnects and saved settings. The setup checklist uses simulated phone numbers and tunnel responses. No secrets or external calls are required to run the tests. On failure, CI keeps Playwright screenshots and traces for seven days. To inspect a downloaded trace, run `npx playwright show-trace path/to/trace.zip` from `webapp`.
+
 ## Overview
 
 The demo connects Twilio to `gpt-realtime-2.1` over a [Realtime WebSocket](https://developers.openai.com/api/docs/guides/voice-websockets?api=realtime). It forwards 8 kHz mono G.711 μ-law audio (`audio/pcmu`) in both directions. Server voice activity detection commits caller turns for [`gpt-transcribe`](https://developers.openai.com/api/reference/resources/realtime/client-events#session.update) and interrupts assistant playback when the caller starts speaking. Set the voice before the first assistant reply. Later voice changes apply to the next call.

@@ -11,7 +11,8 @@ import handleRealtimeEvent from "@/lib/handle-realtime-event";
 import PhoneNumberChecklist from "@/components/phone-number-checklist";
 import { Button } from "@/components/ui/button";
 
-const CallInterface = ({ demo = false }: { demo?: boolean }) => {
+const CallInterface = ({ demoPort }: { demoPort?: number }) => {
+  const demo = demoPort !== undefined;
   const [selectedPhoneNumber, setSelectedPhoneNumber] = useState("");
   const [allConfigsReady, setAllConfigsReady] = useState(demo);
   const [items, setItems] = useState<Item[]>([]);
@@ -20,7 +21,7 @@ const CallInterface = ({ demo = false }: { demo?: boolean }) => {
   const [saved, setSaved] = useState<Config>();
   const [error, setError] = useState("");
   const [ws, setWs] = useState<WebSocket | null>(null);
-  const address = demo ? "127.0.0.1:8083" : "127.0.0.1:8082";
+  const address = `127.0.0.1:${demoPort ?? 8082}`;
 
   useEffect(() => {
     if (!allConfigsReady) return;

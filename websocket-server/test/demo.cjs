@@ -64,7 +64,8 @@ function start() {
   phone.send = (data) => {
     const event = JSON.parse(data);
     if (event.event === "clear") queuedUntil = 0;
-    if (event.event === "mark") {
+    // Browser tests can hold marks so the caller always interrupts queued audio.
+    if (event.event === "mark" && process.env.DEMO_HOLD_PLAYBACK !== "1") {
       const target = phone;
       queuedUntil = Math.max(Date.now(), queuedUntil) + 40;
       setTimeout(() => target.receive(event), queuedUntil - Date.now());
@@ -135,6 +136,6 @@ createPanel((ws) => {
       });
     }
   });
-}).listen(8083, "127.0.0.1", () =>
+}).listen(Number(process.env.DEMO_PORT || 8083), "127.0.0.1", () =>
   console.log("Open http://localhost:3000/?demo=1 with the web app running.")
 );
