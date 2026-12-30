@@ -19,6 +19,7 @@ const CallInterface = ({ demoPort }: { demoPort?: number }) => {
   const [panelVersion, setPanelVersion] = useState(0);
   const [active, setActive] = useState(false);
   const [saved, setSaved] = useState<Config>();
+  const [voices, setVoices] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [ws, setWs] = useState<WebSocket | null>(null);
   const address = `127.0.0.1:${demoPort ?? 8082}`;
@@ -40,6 +41,8 @@ const CallInterface = ({ demoPort }: { demoPort?: number }) => {
         if (data.type === "bridge.ready") {
           setWs(socket);
           setActive(data.active);
+          // Older bridges only accept the original five voices.
+          setVoices(data.voices ?? ["ash", "ballad", "coral", "sage", "verse"]);
           setError("");
         }
         if (data.type === "bridge.ready" || data.type === "bridge.saved") {
@@ -101,6 +104,7 @@ const CallInterface = ({ demoPort }: { demoPort?: number }) => {
               <SessionConfigurationPanel
                 address={address}
                 saved={saved}
+                voices={voices}
                 connected={!!ws}
                 onSave={(config) => {
                   if (ws?.readyState === WebSocket.OPEN) {
