@@ -23,15 +23,17 @@ function isTool(item: unknown): item is ToolCall {
 // Only the bridge may continue a response. Manual and automatic tools share
 // the same deadline and cancellation boundary.
 export class Tools {
+  private readonly send: (event: ModelCommand) => void;
+  private readonly continueResponse: () => void;
   private seen = new Set<string>();
   private pending = new Map<string, { item: ToolCall; manual: boolean }>();
   private controller?: AbortController;
   private timer?: NodeJS.Timeout;
 
-  constructor(
-    private send: (event: ModelCommand) => void,
-    private continueResponse: () => void
-  ) {}
+  constructor(send: (event: ModelCommand) => void, continueResponse: () => void) {
+    this.send = send;
+    this.continueResponse = continueResponse;
+  }
 
   get manual() {
     return [...this.pending.values()].filter((p) => p.manual).map((p) => p.item);

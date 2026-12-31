@@ -11,8 +11,10 @@ import type { ModelCommand, PhoneCommand } from "../src/types.ts";
 
 class Peer extends EventEmitter implements Connection {
   readyState: Connection["readyState"] = 1;
-  constructor(readonly send: (data: string) => void) {
+  readonly send: (data: string) => void;
+  constructor(send: (data: string) => void) {
     super();
+    this.send = send;
   }
   receive(event: object) {
     if (this.readyState === 1) this.emit("message", Buffer.from(JSON.stringify(event)));
