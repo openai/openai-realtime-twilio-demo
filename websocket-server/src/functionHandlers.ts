@@ -1,4 +1,4 @@
-import { FunctionHandler } from "./types";
+import type { FunctionHandler } from "./types.ts";
 
 const functions: FunctionHandler[] = [];
 
@@ -20,8 +20,10 @@ functions.push({
       required: ["latitude", "longitude"],
     },
   },
-  handler: async (args: { latitude: number; longitude: number }, signal) => {
-    if (!Number.isFinite(args.latitude) || !Number.isFinite(args.longitude)) {
+  handler: async (args, signal) => {
+    if (!args || typeof args !== "object" ||
+        !("latitude" in args) || !Number.isFinite(args.latitude) ||
+        !("longitude" in args) || !Number.isFinite(args.longitude)) {
       throw new Error("Invalid coordinates");
     }
     const response = await fetch(

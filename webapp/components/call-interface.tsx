@@ -3,11 +3,11 @@
 import React, { useState, useEffect } from "react";
 import TopBar from "@/components/top-bar";
 import ChecklistAndConfig from "@/components/checklist-and-config";
-import SessionConfigurationPanel, { Config } from "@/components/session-configuration-panel";
+import SessionConfigurationPanel from "@/components/session-configuration-panel";
 import Transcript from "@/components/transcript";
 import FunctionCallsPanel from "@/components/function-calls-panel";
-import { Item } from "@/components/types";
-import handleRealtimeEvent from "@/lib/handle-realtime-event";
+import type { Config, Item } from "@/components/types";
+import handleRealtimeEvent, { type PanelEvent } from "@/lib/handle-realtime-event";
 import PhoneNumberChecklist from "@/components/phone-number-checklist";
 import { Button } from "@/components/ui/button";
 
@@ -34,7 +34,7 @@ const CallInterface = ({ demoPort }: { demoPort?: number }) => {
       socket = new WebSocket(`ws://${address}/logs`);
       socket.onmessage = (event) => {
         if (disposed) return;
-        const data = JSON.parse(event.data);
+        const data: PanelEvent = JSON.parse(event.data);
         if (data.type === "bridge.ready" || data.type === "session.created") {
           setPanelVersion(version => version + 1);
         }

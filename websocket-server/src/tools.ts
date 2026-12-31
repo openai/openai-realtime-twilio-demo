@@ -1,20 +1,21 @@
-import functions from "./functionHandlers";
-import type { FunctionCallItem } from "./types";
+import functions from "./functionHandlers.ts";
+import type { FunctionCallItem, ModelCommand } from "./types.ts";
 
 type ToolCall = FunctionCallItem & {
   call_id: string;
-  id: string;
+  id?: string;
   type: "function_call";
   status: "completed";
 };
 
-function isTool(item: any): item is ToolCall {
+function isTool(item: unknown): item is ToolCall {
+  if (!item || typeof item !== "object") return false;
   return (
-    item?.type === "function_call" &&
-    item.status === "completed" &&
-    typeof item.name === "string" &&
-    typeof item.arguments === "string" &&
-    typeof item.call_id === "string" &&
+    "type" in item && item.type === "function_call" &&
+    "status" in item && item.status === "completed" &&
+    "name" in item && typeof item.name === "string" &&
+    "arguments" in item && typeof item.arguments === "string" &&
+    "call_id" in item && typeof item.call_id === "string" &&
     item.call_id.length > 0
   );
 }
@@ -28,7 +29,7 @@ export class Tools {
   private timer?: NodeJS.Timeout;
 
   constructor(
-    private send: (event: object) => void,
+    private send: (event: ModelCommand) => void,
     private continueResponse: () => void
   ) {}
 

@@ -1,6 +1,19 @@
-import { RawData, WebSocket } from "ws";
-import { Playback } from "./playback";
-import { Tools } from "./tools";
+import { type RawData, WebSocket } from "ws";
+import { Playback } from "./playback.ts";
+import { Tools } from "./tools.ts";
+import type { ModelCommand, ModelEvent, PhoneCommand, PhoneMessage, RealtimeSession } from "./types.ts";
+
+export interface Connection {
+  readonly readyState: WebSocket["readyState"];
+  on(event: "message", listener: (data: RawData) => void): void;
+  on(event: "open" | "close" | "error", listener: () => void): void;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+type PanelMessage =
+  | { type: "session.update"; session: Config }
+  | { type: "conversation.item.create"; item: { type: string; call_id: string; output: string } };
 
 type Config = { voice?: string; instructions?: string; tools?: unknown[] };
 
@@ -12,7 +25,7 @@ const MAX_GAP_BYTES = 1000 * PCMU_BYTES_PER_MS;
 const VOICES = [
   "alloy", "ash", "ballad", "cedar", "coral", "echo", "marin", "sage", "shimmer", "verse",
 ];
-let frontend: WebSocket | undefined;
+let frontend: Connection | undefined;
 let current: Call | undefined;
 // This demo has one local operator. Keep the last saved settings across
 // browser reconnects and calls, until the operator restarts the bridge.
@@ -39,15 +52,15 @@ function configError(config: Config) {
   }
 }
 
-function send(ws: WebSocket | undefined, event: object) {
+function send(ws: Connection | undefined, event: object) {
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(event));
 }
 
-function close(ws?: WebSocket) {
+function close(ws?: Connection) {
   if (ws && ws.readyState <= WebSocket.OPEN) ws.close();
 }
 
-function read(data: RawData) {
+function read<T>(data: RawData): T | null {
   try {
     return JSON.parse(data.toString());
   } catch {
@@ -66,13 +79,13 @@ function save(config: Config) {
   send(frontend, { type: "bridge.saved", config });
 }
 
-export function handleFrontendConnection(ws: WebSocket) {
+export function handleFrontendConnection(ws: Connection) {
   const previous = frontend;
   frontend = ws;
   previous?.close(4001, "Control moved to another tab");
   ws.on("message", (data) => {
     if (ws !== frontend) return;
-    const msg = read(data);
+    const msg = read<PanelMessage>(data);
     if (msg?.type === "session.update" && msg.session && typeof msg.session === "object" && !Array.isArray(msg.session)) {
       const { voice, instructions, tools } = msg.session;
       const config = { voice, instructions, tools };
@@ -101,7 +114,7 @@ export function handleFrontendConnection(ws: WebSocket) {
   });
 }
 
-export function handleCallConnection(ws: WebSocket, openModel: () => WebSocket) {
+export function handleCallConnection(ws: Connection, openModel: () => Connection) {
   if (current) {
     ws.on("error", () => close(ws));
     ws.close(1013, "Another call is active");
@@ -111,8 +124,8 @@ export function handleCallConnection(ws: WebSocket, openModel: () => WebSocket) 
 }
 
 class Call {
-  private model?: WebSocket;
-  private sid?: string;
+  private model?: Connection;
+  private sid = "";
   private pending?: string[] = [];
   private bytes = 0;
   private lastFrame?: { mediaEnd: number; receivedEnd: number };
@@ -130,16 +143,16 @@ class Call {
   private settledCallers = new Set<string>();
   private readonly seenTranscriptions = new Set<string>();
   readonly tools = new Tools(
-    (event) => send(this.model, event),
-    () => send(this.model, {
+    (event) => this.sendModel(event),
+    () => this.sendModel({
       type: "response.create",
       response: { metadata: { bridge_turn: String(this.turn) } },
     })
   );
 
   constructor(
-    private phone: WebSocket,
-    private openModel: () => WebSocket
+    private phone: Connection,
+    private openModel: () => Connection
   ) {
     this.armTimeout();
     phone.on("message", (data) => {
@@ -147,6 +160,14 @@ class Call {
     });
     phone.on("error", () => this.end("Phone connection failed"));
     phone.on("close", () => this.end());
+  }
+
+  private sendPhone(event: PhoneCommand) {
+    send(this.phone, event);
+  }
+
+  private sendModel(event: ModelCommand) {
+    send(this.model, event);
   }
 
   private armTimeout() {
@@ -165,7 +186,7 @@ class Call {
     send(frontend, { type: "bridge.ended", error });
   }
 
-  private onPhone(msg: any) {
+  private onPhone(msg: PhoneMessage | null) {
     if (!msg || (msg.streamSid && this.sid && msg.streamSid !== this.sid)) return;
     switch (msg.event) {
       case "start": {
@@ -185,11 +206,11 @@ class Call {
         break;
       }
       case "media": {
-        const timestamp = msg.media?.timestamp;
-        if (!this.sid || (typeof timestamp !== "number" &&
+        if (!this.sid || !msg.media) return;
+        const { timestamp, payload } = msg.media;
+        if ((typeof timestamp !== "number" &&
             (typeof timestamp !== "string" || !timestamp.trim())) ||
             !Number.isFinite(Number(timestamp)) || Number(timestamp) < 0) return;
-        const payload = msg.media?.payload;
         const bytes = decode(payload);
         if (!bytes) return this.end("Invalid phone audio");
         const padding = this.gapBytes(Number(timestamp), bytes.length);
@@ -237,7 +258,7 @@ class Call {
   }
 
   private append(audio: string) {
-    send(this.model, { type: "input_audio_buffer.append", audio });
+    this.sendModel({ type: "input_audio_buffer.append", audio });
   }
 
   private connect() {
@@ -261,7 +282,7 @@ class Call {
     }
     this.updating = config;
     if (!this.pending) this.armTimeout();
-    send(this.model, {
+    this.sendModel({
       type: "session.update",
       event_id: "settings-" + ++this.revision,
       session: {
@@ -284,7 +305,7 @@ class Call {
     });
   }
 
-  private accept(session: any) {
+  private accept(session: RealtimeSession) {
     if (!this.updating) return;
     const { input, output } = session?.audio ?? {};
     if (
@@ -320,7 +341,7 @@ class Call {
     }
   }
 
-  private onModel(event: any) {
+  private onModel(event: ModelEvent | null) {
     if (!event?.type) return;
     switch (event.type) {
       case "error":
@@ -347,7 +368,7 @@ class Call {
         if (turn !== undefined && turn !== String(this.turn)) {
           this.finished.add(response.id);
           this.interrupted.add(response.id);
-          send(this.model, { type: "response.cancel", response_id: response.id });
+          this.sendModel({ type: "response.cancel", response_id: response.id });
           return;
         }
         this.active.add(response.id);
@@ -400,8 +421,8 @@ class Call {
         }
         if (event.response_id) this.active.add(event.response_id);
         this.playback.append(event.item_id, event.content_index, audio, (payload, name) => {
-          send(this.phone, { event: "media", streamSid: this.sid, media: { payload } });
-          send(this.phone, { event: "mark", streamSid: this.sid, mark: { name } });
+          this.sendPhone({ event: "media", streamSid: this.sid, media: { payload } });
+          this.sendPhone({ event: "mark", streamSid: this.sid, mark: { name } });
         });
         return; // Never stream raw audio to the browser.
       }
@@ -432,7 +453,7 @@ class Call {
   }
 
   private truncate(itemId: string, contentIndex: number, played: number) {
-    send(this.model, {
+    this.sendModel({
       type: "conversation.item.truncate",
       item_id: itemId,
       content_index: contentIndex,
@@ -444,7 +465,7 @@ class Call {
     const played = this.playback.fullyPlayed();
     const parts = this.playback.interrupt();
     if (parts.length && !ending) {
-      send(this.phone, { event: "clear", streamSid: this.sid });
+      this.sendPhone({ event: "clear", streamSid: this.sid });
     }
     for (const id of this.active) {
       this.finished.add(id);

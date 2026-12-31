@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Bot, Phone, MessageSquare, Wrench } from "lucide-react";
-import { Item } from "@/components/types";
+import type { Item } from "@/components/types";
 
 type TranscriptProps = {
   items: Item[];

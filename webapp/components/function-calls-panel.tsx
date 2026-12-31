@@ -4,7 +4,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Item } from "@/components/types";
+import type { Item } from "@/components/types";
 
 type FunctionCallsPanelProps = {
   items: Item[];

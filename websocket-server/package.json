@@ -2,13 +2,15 @@
   "name": "twilio-realtime",
   "version": "1.0.0",
   "description": "Twilio real-time server with TypeScript",
+  "type": "module",
   "main": "dist/server.js",
   "scripts": {
     "build": "tsc",
     "start": "node dist/server.js",
-    "dev": "nodemon --watch 'src/**/*' --watch '.env' --ext 'ts,js,xml,env' --exec tsx src/server.ts",
-    "test": "tsx --test test/*.test.cjs",
-    "demo": "tsx test/demo.cjs"
+    "dev": "nodemon --watch 'src/**/*' --watch '.env' --ext 'ts,xml,env' --exec tsx src/server.ts",
+    "typecheck": "tsc -p test",
+    "test": "npm run typecheck && tsx --test test/*.test.ts",
+    "demo": "tsx test/demo.ts"
   },
   "keywords": [],
   "author": "",

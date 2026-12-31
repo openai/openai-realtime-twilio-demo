@@ -1,7 +1,7 @@
-import http from "http";
+import http from "node:http";
 import { WebSocketServer } from "ws";
-import { handleFrontendConnection } from "./sessionManager";
-import functions from "./functionHandlers";
+import { handleFrontendConnection } from "./sessionManager.ts";
+import functions from "./functionHandlers.ts";
 
 // Only forward the Twilio port through the tunnel. The control socket and
 // tool definitions are accessible only from the local web app.

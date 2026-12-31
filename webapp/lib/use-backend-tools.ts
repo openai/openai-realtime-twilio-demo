@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react";
+import type { ToolSchema } from "@/components/types";
 
 // Custom hook to fetch backend tools repeatedly
 export function useBackendTools(url: string, intervalMs: number) {
-  const [tools, setTools] = useState<any[]>([]);
+  const [tools, setTools] = useState<ToolSchema[]>([]);
 
   useEffect(() => {
     let isMounted = true;

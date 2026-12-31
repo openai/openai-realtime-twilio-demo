@@ -1,16 +1,18 @@
 import express from "express";
 import { WebSocket, WebSocketServer } from "ws";
 import dotenv from "dotenv";
-import http from "http";
-import { readFileSync } from "fs";
-import { join } from "path";
+import http from "node:http";
+import { readFileSync } from "node:fs";
 import cors from "cors";
 import twilio from "twilio";
-import { handleCallConnection } from "./sessionManager";
-import { createPanel } from "./panel";
+import { handleCallConnection, type Connection } from "./sessionManager.ts";
+import { createPanel } from "./panel.ts";
 
-export function openRealtime(apiKey: string) {
-  return new WebSocket("wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1", {
+export function openRealtime(
+  apiKey: string,
+  Socket: new (url: string, options: WebSocket.ClientOptions) => Connection = WebSocket
+) {
+  return new Socket("wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1", {
     headers: { Authorization: `Bearer ${apiKey}` },
   });
 }
@@ -27,7 +29,7 @@ export function createGateway(
   }
   const app = express();
   const server = http.createServer(app);
-  const twiml = readFileSync(join(__dirname, "../src/twiml.xml"), "utf8").replace(
+  const twiml = readFileSync(new URL("../src/twiml.xml", import.meta.url), "utf8").replace(
     "{{WS_URL}}",
     `wss://${url.host}/call`
   );
@@ -73,7 +75,7 @@ export function createGateway(
   return server;
 }
 
-if (require.main === module) {
+if (import.meta.filename === process.argv[1]) {
   dotenv.config();
   const {
     PORT = "8081",

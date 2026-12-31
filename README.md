@@ -27,6 +27,10 @@ The simulator uses the real bridge with scripted peers, silent PCMU frames and a
 
 ## Run the CI checks locally
 
+Both packages use strict TypeScript and ES modules. Keep executable source, tests and configuration in `.ts` or `.tsx` files. PostCSS reads its plugin list from [postcss.config.json](webapp/postcss.config.json).
+
+The bridge uses explicit `.ts` extensions for relative imports. Development, tests and the offline simulator run through `tsx`. For production, `npm run build` rewrites those extensions and emits ESM in `dist/` for `npm start`. Generated JavaScript stays out of Git.
+
 GitHub Actions builds both packages and runs the tests on pull requests, merge queue entries and pushes to `main`. From the repository root with Node.js 22, run the following in one terminal. Leave loopback ports 3000 and 8783 free for Playwright.
 
 ```sh
