@@ -1,25 +1,24 @@
-const { test } = require("node:test");
-const assert = require("node:assert/strict");
-const { EventEmitter } = require("node:events");
-const ws = require("ws");
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { setImmediate as tick } from "node:timers/promises";
+import type { WebSocket } from "ws";
+import { openRealtime } from "../src/server.ts";
+import { handleCallConnection, handleFrontendConnection, type Connection } from "../src/sessionManager.ts";
+import { Playback } from "../src/playback.ts";
+import type { ModelCommand, PhoneCommand, RealtimeSession } from "../src/types.ts";
+import type { Item } from "../../webapp/components/types.ts";
+import handleRealtimeEvent, { type PanelEvent } from "../../webapp/lib/handle-realtime-event.ts";
 
-class Socket extends EventEmitter {
-  static OPEN = 1;
-  sent = [];
-  readyState = Socket.OPEN;
-  constructor(url, { headers } = {}) {
-    super();
-    if (url) {
-      this.readyState = 0;
-      this.url = url;
-      this.headers = headers;
-      Socket.model = this;
-    }
-  }
-  receive(event) {
+class Socket<Frame = PanelEvent> extends EventEmitter implements Connection {
+  static readonly OPEN = 1;
+  sent: Frame[] = [];
+  readyState: Connection["readyState"] = Socket.OPEN;
+
+  receive(event: object) {
     this.emit("message", Buffer.from(JSON.stringify(event)));
   }
-  send(data) {
+  send(data: string) {
     this.sent.push(JSON.parse(data));
   }
   close() {
@@ -28,14 +27,41 @@ class Socket extends EventEmitter {
   }
 }
 
-ws.WebSocket = Socket;
-const { openRealtime } = require("../src/server");
-const { handleCallConnection, handleFrontendConnection } = require("../src/sessionManager");
-const handleRealtimeEvent = require("../../webapp/lib/handle-realtime-event").default;
+function sent<T extends { type: string }, K extends T["type"]>(
+  socket: Socket<T>, type: K, index = -1
+) {
+  const event = socket.sent.at(index);
+  assert.ok(event);
+  assert.equal(event.type, type);
+  return event as Extract<T, { type: K }>;
+}
+
+class ModelSocket extends Socket<ModelCommand> {
+  constructor(readonly url: string, readonly options: WebSocket.ClientOptions) {
+    super();
+    this.readyState = 0;
+  }
+}
+
+function startCall(phone: Socket<PhoneCommand>) {
+  let model: Connection | undefined;
+  handleCallConnection(phone, () => (model = openRealtime("fixture", ModelSocket)));
+  phone.receive(start);
+  assert.ok(model instanceof ModelSocket);
+  return model;
+}
+
+function transcript(events: PanelEvent[]) {
+  let items: Item[] = [];
+  for (const event of events) {
+    handleRealtimeEvent(event, update => { items = update(items); });
+  }
+  return items;
+}
 
 // 20 ms of mu-law silence at 8 kHz.
 const payload = Buffer.alloc(160, 0xff).toString("base64");
-const media = (timestamp) => ({ event: "media", media: { payload, timestamp } });
+const media = (timestamp: unknown) => ({ event: "media", media: { payload, timestamp } });
 const config = { instructions: "Help the caller.", voice: "coral", tools: [] };
 const delta = {
   type: "response.output_audio.delta",
@@ -47,19 +73,18 @@ const delta = {
 
 const format = { encoding: "audio/x-mulaw", sampleRate: 8000, channels: 1 };
 const start = { event: "start", start: { streamSid: "call", mediaFormat: format } };
-function accept(model) {
+function accept(model: ModelSocket) {
   const update = model.sent.filter((e) => e.type === "session.update").at(-1);
+  assert.ok(update);
   model.receive({ type: "session.updated", session: update.session });
 }
 
-function connect(t) {
+function connect(t: TestContext) {
   const frontend = new Socket();
-  const phone = new Socket();
+  const phone = new Socket<PhoneCommand>();
   handleFrontendConnection(frontend);
   frontend.receive({ type: "session.update", session: config });
-  handleCallConnection(phone, () => openRealtime("fixture"));
-  phone.receive(start);
-  const model = Socket.model;
+  const model = startCall(phone);
   phone.receive(media("0"));
   model.readyState = Socket.OPEN;
   model.emit("open");
@@ -73,7 +98,7 @@ function connect(t) {
 test("waits for PCMU configuration and forwards both directions", (t) => {
   const { phone, model, frontend } = connect(t);
   assert.equal(model.url, "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1");
-  assert.deepEqual(model.headers, { Authorization: "Bearer fixture" });
+  assert.deepEqual(model.options.headers, { Authorization: "Bearer fixture" });
   assert.deepEqual(model.sent, [
     {
       type: "session.update",
@@ -103,7 +128,7 @@ test("waits for PCMU configuration and forwards both directions", (t) => {
   ]);
   assert.ok(!frontend.sent.some((event) => event.type === delta.type));
   frontend.receive({ type: "session.update", session: { ...config, voice: "ash" } });
-  assert.equal(model.sent.at(-1).session.audio.output.voice, undefined);
+  assert.equal(sent(model, "session.update").session.audio.output.voice, undefined);
   phone.receive({ event: "stop" });
   assert.equal(model.readyState, 3);
   assert.equal(frontend.readyState, Socket.OPEN);
@@ -141,11 +166,9 @@ test("completed playback is retained when the caller speaks again", (t) => {
 });
 
 test("caller and assistant transcript events update the correct UI rows", () => {
-  let items = [];
-  const receive = (ev) =>
-    handleRealtimeEvent(ev, (fn) => {
-      items = fn(items);
-    });
+  let items: Item[] = [];
+  const receive = (event: PanelEvent) =>
+    handleRealtimeEvent(event, update => { items = update(items); });
   receive({ type: "input_audio_buffer.speech_started", item_id: "caller" });
   receive({ type: "response.output_audio_transcript.delta", item_id: "reply", delta: "Hi" });
   assert.equal(items[1].content[0].text, "Hi");
@@ -168,7 +191,7 @@ test("returns a tool result once after a completed response", async (t) => {
   const { model } = connect(t);
   accept(model);
   const item = {
-    type: "function_call",
+    type: "function_call" as const,
     name: "get_weather_from_coords",
     arguments: '{"latitude":1,"longitude":2}',
     status: "completed",
@@ -181,7 +204,7 @@ test("returns a tool result once after a completed response", async (t) => {
   model.receive({ type: "response.done", response: { status: "cancelled", output: [item] } });
   assert.equal(request.mock.callCount(), 0);
   model.receive({ type: "response.done", response: { status: "completed", output: [item] } });
-  await new Promise(setImmediate);
+  await tick();
   assert.equal(request.mock.callCount(), 1);
   assert.deepEqual(model.sent.slice(-2), [
     {
@@ -206,7 +229,7 @@ test("manual and backend tools continue once, after all results arrive", async (
   const { model, frontend } = connect(t);
   accept(model);
   const manual = {
-    type: "function_call",
+    type: "function_call" as const,
     status: "completed",
     call_id: "manual",
     name: "ping_no_args",
@@ -223,7 +246,7 @@ test("manual and backend tools continue once, after all results arrive", async (
     type: "response.done",
     response: { status: "completed", output: [manual, backend] },
   });
-  const answer = (call_id) =>
+  const answer = (call_id: string) =>
     frontend.receive({
       type: "conversation.item.create",
       item: { type: "function_call_output", call_id, output: "true" },
@@ -232,10 +255,10 @@ test("manual and backend tools continue once, after all results arrive", async (
   answer("manual");
   answer("manual");
   frontend.receive({ type: "response.create" });
-  assert.equal(model.sent.at(-1).item.call_id, "manual");
-  await new Promise(setImmediate);
+  assert.equal(sent(model, "conversation.item.create").item.call_id, "manual");
+  await tick();
   assert.deepEqual(
-    model.sent.slice(2).map((e) => e.item?.call_id || e.type),
+    model.sent.slice(2).map((e) => e.type === "conversation.item.create" ? e.item.call_id : e.type),
     ["manual", "backend", "response.create"]
   );
 });
@@ -246,7 +269,7 @@ test("interrupted tools cannot trigger a response during the next turn", async (
   phone.receive({ event: "media" });
   phone.receive({ event: "media", media: { timestamp: "bad", payload } });
   const item = {
-    type: "function_call",
+    type: "function_call" as const,
     status: "completed",
     call_id: "weather",
     name: "get_weather_from_coords",
@@ -255,20 +278,18 @@ test("interrupted tools cannot trigger a response during the next turn", async (
   t.mock.method(global, "fetch", async () => Response.json({ current: { temperature_2m: 18 } }));
   model.receive({ type: "response.done", response: { status: "completed", output: [item] } });
   model.receive({ type: "input_audio_buffer.speech_started" });
-  await new Promise(setImmediate);
+  await tick();
   assert.equal(model.sent.length, 2);
 });
 
 test("the panel ignores cancelled responses and retires unanswered tools on interruption", () => {
-  let items = [];
-  const receive = (ev) =>
-    handleRealtimeEvent(ev, (fn) => {
-      items = fn(items);
-    });
+  let items: Item[] = [];
+  const receive = (event: PanelEvent) =>
+    handleRealtimeEvent(event, update => { items = update(items); });
   const output = [
     {
       id: "item",
-      type: "function_call",
+      type: "function_call" as const,
       status: "completed",
       call_id: "ping",
       name: "ping_no_args",
@@ -285,16 +306,16 @@ test("the panel ignores cancelled responses and retires unanswered tools on inte
   assert.equal(items[1].content[0].text, "Transcript unavailable");
 });
 
-const speech = { type: "input_audio_buffer.speech_started", item_id: "next" };
-const mark = (name) => ({ event: "mark", mark: { name } });
-const done = (id, output) => ({
+const speech = { type: "input_audio_buffer.speech_started", item_id: "next" } as const;
+const mark = (name: string) => ({ event: "mark", mark: { name } });
+const done = (id: string, output: object[]) => ({
   type: "response.done",
   response: { id, status: "completed", output },
 });
 const manual = {
   id: "tool",
   name: "ping_no_args",
-  type: "function_call",
+  type: "function_call" as const,
   status: "completed",
   call_id: "ping",
   arguments: "{}",
@@ -310,7 +331,6 @@ const answer = {
   type: "conversation.item.create",
   item: { type: "function_call_output", call_id: "ping", output: "ok" },
 };
-const tick = () => new Promise(setImmediate);
 
 test("saved config survives a logs reconnect before hangup and stale callbacks", (t) => {
   const { phone, frontend, model } = connect(t);
@@ -322,19 +342,17 @@ test("saved config survives a logs reconnect before hangup and stale callbacks",
   frontend.close();
   const logs = new Socket();
   handleFrontendConnection(logs);
-  assert.deepEqual(logs.sent[0].config, custom);
+  assert.deepEqual(sent(logs, "bridge.ready", 0).config, custom);
   phone.receive({ event: "stop" });
-  const second = new Socket();
-  handleCallConnection(second, () => openRealtime("fixture"));
-  second.receive(start);
-  const next = Socket.model;
+  const second = new Socket<PhoneCommand>();
+  const next = startCall(second);
   phone.close();
   model.close();
   model.receive(delta);
   frontend.receive({ type: "session.update", session: config });
   next.readyState = 1;
   next.emit("open");
-  const { audio, instructions, tools: schemas } = next.sent[0].session;
+  const { audio, instructions, tools: schemas } = sent(next, "session.update", 0).session;
   assert.deepEqual(
     [audio.output.voice, instructions, schemas],
     ["coral", custom.instructions, tools]
@@ -350,15 +368,15 @@ test("queues edits behind setup and acknowledges only accepted settings", (t) =>
   frontend.receive({ type: "session.update", session: edited });
   assert.equal(model.sent.length, 1);
   accept(model);
-  assert.equal(model.sent.at(-1).session.instructions, edited.instructions);
-  assert.deepEqual(frontend.sent.at(-1).config, config);
+  assert.equal(sent(model, "session.update").session.instructions, edited.instructions);
+  assert.deepEqual(sent(frontend, "bridge.saved").config, config);
   accept(model);
-  assert.deepEqual(frontend.sent.at(-1).config, edited);
+  assert.deepEqual(sent(frontend, "bridge.saved").config, edited);
   model.receive(delta);
   frontend.receive({ type: "session.update", session: { ...edited, voice: "ash" } });
-  assert.equal(model.sent.at(-1).session.audio.output.voice, undefined);
+  assert.equal(sent(model, "session.update").session.audio.output.voice, undefined);
   accept(model);
-  assert.equal(frontend.sent.at(-1).config.voice, "ash");
+  assert.equal(sent(frontend, "bridge.saved").config.voice, "ash");
 });
 
 test("barge-in truncates the preamble and unheard reply separately, regardless of inbound clock", (t) => {
@@ -393,10 +411,10 @@ test("barge-in truncates the preamble and unheard reply separately, regardless o
   assert.equal(phone.sent.length, before);
   assert.equal(phone.sent.filter((e) => e.event === "clear").length, 1);
   model.receive({ ...delta, item_id: "fresh", response_id: "c" });
-  for (const e of phone.sent.slice(0, before)) if (e.mark) phone.receive(e);
+  for (const e of phone.sent.slice(0, before)) if (e.event === "mark") phone.receive(e);
   model.receive(speech);
-  assert.equal(model.sent.at(-1).item_id, "fresh");
-  assert.equal(model.sent.at(-1).audio_end_ms, 0);
+  assert.equal(sent(model, "conversation.item.truncate").item_id, "fresh");
+  assert.equal(sent(model, "conversation.item.truncate").audio_end_ms, 0);
 });
 
 test("acknowledged audio survives a stalled media clock and duplicate or unknown marks", (t) => {
@@ -405,7 +423,7 @@ test("acknowledged audio survives a stalled media clock and duplicate or unknown
   for (let i = 0; i < 3; i++) model.receive(delta);
   for (const name of ["2", "2", "unknown", "1"]) phone.receive(mark(name));
   model.receive(speech);
-  assert.equal(model.sent.at(-1).audio_end_ms, 40);
+  assert.equal(sent(model, "conversation.item.truncate").audio_end_ms, 40);
 });
 
 test("synthetic one-second 8 kHz PCMU sweep is byte exact across setup and irregular output chunks", (t) => {
@@ -435,7 +453,10 @@ test("synthetic one-second 8 kHz PCMU sweep is byte exact across setup and irreg
     });
   }
   assert.deepEqual(
-    Buffer.concat(model.sent.slice(1).map((e) => Buffer.from(e.audio, "base64"))),
+    Buffer.concat(model.sent.slice(1).map((e) => {
+      assert.equal(e.type, "input_audio_buffer.append");
+      return Buffer.from(e.audio, "base64");
+    })),
     pcmu
   );
   for (let i = 0; i < pcmu.length; i += 713) {
@@ -447,17 +468,17 @@ test("synthetic one-second 8 kHz PCMU sweep is byte exact across setup and irreg
   assert.deepEqual(Buffer.concat(output), pcmu);
   assert.ok(output.every((b) => b.length <= 320));
   assert.equal(
-    new Set(phone.sent.filter((e) => e.mark).map((e) => e.mark.name)).size,
+    new Set(phone.sent.filter((e) => e.event === "mark").map((e) => e.mark.name)).size,
     output.length
   );
   assert.ok(!frontend.sent.some((e) => e.type === delta.type));
 });
 
-function timedCall(t) {
+function timedCall(t: TestContext) {
   let now = 0;
   t.mock.method(performance, "now", () => now);
   const call = connect(t); // One 20 ms frame at timestamp zero, before session.updated.
-  function receive(at, timestamp, bytes) {
+  function receive(at: number, timestamp: number | string, bytes: Buffer) {
     now = at;
     call.phone.receive({
       event: "media",
@@ -525,7 +546,7 @@ test("PCMU gap padding counts toward the five-second setup limit", (t) => {
   receive(1021, 5000, Buffer.alloc(1));
   assert.notEqual(phone.readyState, Socket.OPEN);
   assert.notEqual(model.readyState, Socket.OPEN);
-  assert.equal(frontend.sent.at(-1).error, "Audio setup buffer full");
+  assert.equal(sent(frontend, "bridge.ended").error, "Audio setup buffer full");
   assert.deepEqual(audio(), []);
 });
 
@@ -545,7 +566,8 @@ for (const fault of [
   test("fails closed on bad setup or audio: " + fault, (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const { model, phone, frontend } = connect(t);
-    const session = structuredClone(model.sent[0].session);
+    const session: Partial<RealtimeSession> = structuredClone(sent(model, "session.update", 0).session);
+    assert.ok(session.audio);
     switch (fault) {
       case "input":
       case "output":
@@ -588,22 +610,20 @@ for (const fault of [
     assert.equal(model.sent.length, 1);
     assert.equal(phone.readyState, 3);
     assert.equal(model.readyState, 3);
-    assert.ok(frontend.sent.at(-1).error);
+    assert.ok(sent(frontend, "bridge.ended").error);
   });
 }
 
 test("rejects bad Twilio format before opening a model and stop closes a connecting peer", () => {
-  const bad = new Socket();
+  const bad = new Socket<PhoneCommand>();
   handleCallConnection(bad, () => assert.fail("must reject stereo"));
   bad.receive({
     event: "start",
     start: { ...start.start, mediaFormat: { ...format, channels: 2 } },
   });
   assert.equal(bad.readyState, 3);
-  const phone = new Socket();
-  handleCallConnection(phone, () => openRealtime("fixture"));
-  phone.receive(start);
-  const model = Socket.model;
+  const phone = new Socket<PhoneCommand>();
+  const model = startCall(phone);
   assert.equal(model.readyState, 0);
   phone.receive({ event: "stop" });
   model.emit("open");
@@ -613,7 +633,7 @@ test("rejects bad Twilio format before opening a model and stop closes a connect
 
 test("a second call cannot evict the first; model failure ends only the active call", (t) => {
   const { phone, model } = connect(t);
-  const extra = new Socket();
+  const extra = new Socket<PhoneCommand>();
   handleCallConnection(extra, () => assert.fail());
   assert.equal(extra.readyState, 3);
   assert.equal(phone.readyState, 1);
@@ -648,10 +668,10 @@ test("manual tools survive a disconnect and unanswered tools expire once", (t) =
   model.receive(done("r", [manual]));
   const logs = new Socket();
   handleFrontendConnection(logs);
-  assert.deepEqual(logs.sent.at(-1).manual, [manual]);
+  assert.deepEqual(sent(logs, "bridge.ready").manual, [manual]);
   t.mock.timers.tick(30001);
   logs.receive(answer);
-  assert.match(model.sent[2].item.output, /timed out/);
+  assert.match(sent(model, "conversation.item.create", 2).item.output, /timed out/);
   assert.deepEqual(
     model.sent.slice(2).map((e) => e.type),
     ["conversation.item.create", "response.create"]
@@ -669,21 +689,45 @@ test("backend exceptions and invalid arguments are reported without leaking deta
   await tick();
   assert.equal(request.mock.callCount(), 1);
   assert.equal(
-    model.sent.filter((e) => e.item?.output === '{"error":"Tool execution failed"}').length,
+    model.sent.filter(
+      (e) => e.type === "conversation.item.create" && e.item.output === '{"error":"Tool execution failed"}'
+    ).length,
     2
   );
-  assert.equal(model.sent.at(-1).type, "response.create");
+  assert.equal(model.sent.at(-1)?.type, "response.create");
+});
+
+test("malformed weather arguments cannot trigger outbound requests", async (t) => {
+  const { model } = connect(t);
+  accept(model);
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json({}));
+  const invalid = [
+    "null", "42", "[]", "{}", '{"latitude":1}', '{"longitude":2}',
+    '{"latitude":"1","longitude":2}', '{"latitude":1,"longitude":1e999}',
+  ];
+  const calls = invalid.map((args, i) => ({ ...weather, call_id: String(i), arguments: args }));
+  model.receive(done("bad-args", calls));
+  await tick();
+  assert.equal(request.mock.callCount(), 0);
+  assert.equal(model.sent.length, 2 + calls.length + 1);
+  for (const [i, call] of calls.entries()) {
+    const { item } = sent(model, "conversation.item.create", i + 2);
+    assert.equal(item.call_id, call.call_id);
+    assert.deepEqual(JSON.parse(item.output), { error: "Tool execution failed" });
+  }
+  assert.equal(model.sent.at(-1)?.type, "response.create");
 });
 
 test("hangup aborts in-flight work and discards a late manual answer", async (t) => {
   const { model, phone, frontend } = connect(t);
   accept(model);
-  let signal;
+  let signal: AbortSignal | undefined;
   t.mock.method(
     global,
     "fetch",
-    (_, init) =>
+    (_: unknown, init: RequestInit) =>
       new Promise((_, reject) => {
+        assert.ok(init.signal);
         signal = init.signal;
         signal.addEventListener("abort", () => reject(new Error("aborted")));
       })
@@ -693,16 +737,14 @@ test("hangup aborts in-flight work and discards a late manual answer", async (t)
   phone.close();
   frontend.receive(answer);
   await tick();
-  assert.equal(signal.aborted, true);
+  assert.ok(signal?.aborted);
   assert.equal(model.sent.length, 2);
 });
 
 test("reverse transcription completions, duplicates and late deltas cannot corrupt order or revive a truncated reply", () => {
-  let items = [];
-  const receive = (ev) =>
-    handleRealtimeEvent(ev, (fn) => {
-      items = fn(items);
-    });
+  let items: Item[] = [];
+  const receive = (event: PanelEvent) =>
+    handleRealtimeEvent(event, update => { items = update(items); });
   for (const id of ["a", "b"]) {
     receive({ ...speech, item_id: id });
     receive({ type: "input_audio_buffer.committed", item_id: id });
@@ -715,7 +757,7 @@ test("reverse transcription completions, duplicates and late deltas cannot corru
     });
   }
   const end = {
-    type: "response.output_audio_transcript.done",
+    type: "response.output_audio_transcript.done" as const,
     item_id: "x",
     response_id: "r",
     transcript: "Unheard",
@@ -739,11 +781,11 @@ test("a rejected live edit keeps the accepted settings and call", (t) => {
   const { model, frontend, phone } = connect(t);
   accept(model);
   frontend.receive({ type: "session.update", session: { ...config, voice: "verse" } });
-  model.receive({ type: "error", error: { event_id: model.sent.at(-1).event_id } });
+  model.receive({ type: "error", error: { event_id: sent(model, "session.update").event_id } });
   assert.equal(phone.readyState, 1);
   const logs = new Socket();
   handleFrontendConnection(logs);
-  assert.deepEqual(logs.sent[0].config, config);
+  assert.deepEqual(sent(logs, "bridge.ready", 0).config, config);
   logs.close();
 });
 
@@ -771,14 +813,14 @@ test("VAD before first audio drops a late preamble, transcript and tool completi
 });
 
 test("repeated barge-ins preserve the acknowledged FIFO prefix over 500 different schedules", () => {
-  const { Playback } = require("../src/playback");
   const playback = new Playback();
   let seed = 42;
-  const random = (n) => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n;
-  let old = [];
+  const random = (n: number) => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n;
+  type Mark = { name: string; item: string; ms: number };
+  let old: Mark[] = [];
   for (let i = 0; i < 500; ++i) {
-    const marks = [];
-    const durations = new Map();
+    const marks: Mark[] = [];
+    const durations = new Map<string, number>();
     const count = random(4) + 1;
     for (let j = 0; j < count; ++j) {
       const item = i + "/" + j,
@@ -791,7 +833,7 @@ test("repeated barge-ins preserve the acknowledged FIFO prefix over 500 differen
     for (const m of old) playback.acknowledge(m.name);
     const heard = random(marks.length + 1);
     const expected = new Map([...durations.keys()].map((item) => [item, 0]));
-    for (const m of marks.slice(0, heard)) expected.set(m.item, expected.get(m.item) + m.ms);
+    for (const m of marks.slice(0, heard)) expected.set(m.item, (expected.get(m.item) ?? 0) + m.ms);
     if (heard) playback.acknowledge(marks[heard - 1].name);
     for (const [id, ms] of expected) if (ms === durations.get(id)) expected.delete(id);
     assert.deepEqual(
@@ -808,27 +850,26 @@ test("speech while a continuation is in flight cancels that response by ID only"
   accept(model);
   model.receive(done("tool-request", [manual]));
   frontend.receive(answer);
-  const { metadata } = model.sent.at(-1).response;
+  const { metadata } = sent(model, "response.create").response;
   model.receive(speech);
   model.receive({ type: "response.created", response: { id: "late", metadata } });
   model.receive({ ...delta, response_id: "late" });
   model.receive(done("late", [{ ...manual, call_id: "stale" }]));
   assert.equal(phone.sent.length, 0);
   assert.deepEqual(model.sent.at(-2), { type: "response.cancel", response_id: "late" });
-  assert.equal(model.sent.at(-1).audio_end_ms, 0);
+  assert.equal(sent(model, "conversation.item.truncate").audio_end_ms, 0);
   model.receive({ type: "response.created", response: { id: "new" } });
   model.receive({ ...delta, response_id: "new", item_id: "fresh" });
   assert.equal(phone.sent.length, 2);
 });
 
 test("reconnect discards stale caller rows and restores only pending manual tools", () => {
-  let items = [];
-  const receive = event => handleRealtimeEvent(event, update => {
-    items = typeof update === "function" ? update(items) : update;
-  });
+  let items: Item[] = [];
+  const receive = (event: PanelEvent) =>
+    handleRealtimeEvent(event, update => { items = update(items); });
   receive({ type: "conversation.item.input_audio_transcription.completed", item_id: "old", transcript: "Private" });
   receive({ type: "response.output_audio_transcript.delta", item_id: "assistant", delta: "Prior" });
-  receive({ type: "bridge.ready", active: true, manual: [manual] });
+  receive({ type: "bridge.ready", active: true, config, manual: [manual] });
   assert.deepEqual(items.map(item => item.call_id), [manual.call_id]);
   assert.equal(items[0].manual, true);
 });
@@ -837,13 +878,13 @@ test("a rejected edit cannot drop a newer queued save", (t) => {
   const { model, frontend } = connect(t);
   accept(model);
   frontend.receive({ type: "session.update", session: { ...config, voice: "verse" } });
-  const event_id = model.sent.at(-1).event_id;
+  const event_id = sent(model, "session.update").event_id;
   const corrected = { ...config, voice: "ash" };
   frontend.receive({ type: "session.update", session: corrected });
   model.receive({ type: "error", error: { event_id } });
-  assert.equal(model.sent.at(-1).session.audio.output.voice, "ash");
+  assert.equal(sent(model, "session.update").session.audio.output.voice, "ash");
   accept(model);
-  assert.deepEqual(frontend.sent.at(-1).config, corrected);
+  assert.deepEqual(sent(frontend, "bridge.saved").config, corrected);
 });
 
 test("an interrupted reply with an acknowledged prefix truncates a later delta just once", (t) => {
@@ -865,19 +906,16 @@ test("an interrupted reply with an acknowledged prefix truncates a later delta j
 test("hangup preserves played rows and retires pending or transcript-only replies", (t) => {
   const { model, phone, frontend } = connect(t);
   accept(model);
-  const transcript = (id) => model.receive({
+  const sendTranscript = (id: string) => model.receive({
     type: "response.output_audio_transcript.done", item_id: id, response_id: id, transcript: id,
   });
   for (const id of ["played", "queued", "text"]) {
-    transcript(id);
+    sendTranscript(id);
     if (id !== "text") model.receive({ ...delta, response_id: id, item_id: id });
     if (id === "played") phone.receive(mark("1"));
   }
   phone.receive({ event: "stop" });
-  let items = [];
-  for (const ev of frontend.sent) {
-    handleRealtimeEvent(ev, update => { items = typeof update === "function" ? update(items) : update; });
-  }
+  const items = transcript(frontend.sent);
   assert.deepEqual(items.map(item => item.status), ["completed", "cancelled", "cancelled"]);
 });
 
@@ -889,7 +927,7 @@ test("malformed timestamps cannot throw and provider errors are sanitized", t =>
   model.receive({ type: "response.done", response: {
     id: "r", status: "failed", status_details: { error: { message: "sensitive" } },
   }});
-  assert.equal(frontend.sent.at(-2).type, "error");
+  assert.equal(frontend.sent.at(-2)?.type, "error");
   assert.ok(!JSON.stringify(frontend.sent).includes("sensitive"));
 });
 
@@ -903,10 +941,7 @@ test("acknowledged audio with an unfinished transcript never leaves stale words 
   model.receive(speech);
   model.receive({ ...part, type: "response.output_audio_transcript.done", transcript: "late" });
   model.receive({ type: "response.done", response: { id: "r", status: "cancelled" } });
-  let items = [];
-  for (const ev of frontend.sent) {
-    handleRealtimeEvent(ev, update => { items = typeof update === "function" ? update(items) : update; });
-  }
+  const items = transcript(frontend.sent);
   assert.equal(items[0].status, "completed");
   assert.equal(items[0].content[0].text, "Transcript unavailable");
 });
@@ -918,11 +953,11 @@ test("invalid saved settings cannot poison subsequent calls", (t) => {
   for (const bad of [{ voice: "unknown" }, { tools: [{ name: "missing_type" }] },
     { tools: [tool, tool] }, { tools: [{ ...tool, parameters: null }] }]) {
     frontend.receive({ type: "session.update", session: bad });
-    assert.equal(frontend.sent.at(-1).type, "error");
+    assert.equal(frontend.sent.at(-1)?.type, "error");
   }
   const logs = new Socket();
   handleFrontendConnection(logs);
-  assert.deepEqual(logs.sent[0].config, config);
+  assert.deepEqual(sent(logs, "bridge.ready", 0).config, config);
   logs.close();
 });
 
@@ -931,22 +966,20 @@ test("a provider-rejected startup edit restores the last accepted settings", (t)
   accept(model);
   phone.close();
   frontend.receive({ type: "session.update", session: { ...config, instructions: "invalid" } });
-  const next = new Socket();
-  handleCallConnection(next, () => openRealtime("fixture"));
-  next.receive(start);
-  const peer = Socket.model;
+  const next = new Socket<PhoneCommand>();
+  const peer = startCall(next);
   peer.readyState = 1;
   peer.emit("open");
-  peer.receive({ type: "error", error: { event_id: peer.sent[0].event_id } });
+  peer.receive({ type: "error", error: { event_id: sent(peer, "session.update", 0).event_id } });
   assert.equal(next.readyState, 3);
-  assert.deepEqual(frontend.sent.at(-2).config, config);
+  assert.deepEqual(sent(frontend, "bridge.saved", -2).config, config);
 });
 
 test("reconnect reserves pending caller turns ahead of later replies without replaying history", (t) => {
   const { frontend, model } = connect(t);
   accept(model);
-  const commit = item_id => model.receive({ type: "input_audio_buffer.committed", item_id });
-  const complete = item_id => model.receive({
+  const commit = (item_id: string) => model.receive({ type: "input_audio_buffer.committed", item_id });
+  const complete = (item_id: string) => model.receive({
     type: "conversation.item.input_audio_transcription.completed", item_id, transcript: item_id,
   });
   commit("old");
@@ -956,27 +989,24 @@ test("reconnect reserves pending caller turns ahead of later replies without rep
   commit("b");
   const logs = new Socket();
   handleFrontendConnection(logs);
-  assert.deepEqual(logs.sent[0].pendingCallers, ["a", "b"]);
+  assert.deepEqual(sent(logs, "bridge.ready", 0).pendingCallers, ["a", "b"]);
   model.receive({ type: "response.output_audio_transcript.done",
     response_id: "r", item_id: "reply", transcript: "Hello" });
   complete("b");
   model.receive({ type: "conversation.item.input_audio_transcription.failed", item_id: "a" });
-  let items = [];
-  for (const ev of logs.sent) {
-    handleRealtimeEvent(ev, update => { items = typeof update === "function" ? update(items) : update; });
-  }
+  const items = transcript(logs.sent);
   assert.deepEqual(items.map(item => item.id), ["a", "b", "reply"]);
   assert.ok(items.every(item => item.status === "completed"));
   const next = new Socket();
   handleFrontendConnection(next);
-  assert.deepEqual(next.sent[0].pendingCallers, []);
+  assert.deepEqual(sent(next, "bridge.ready", 0).pendingCallers, []);
   next.close();
 });
 
 test("replayed commits cannot reopen settled callers on reconnect", (t) => {
   const { model, frontend } = connect(t);
   accept(model);
-  const commit = item_id => model.receive({ type: "input_audio_buffer.committed", item_id });
+  const commit = (item_id: string) => model.receive({ type: "input_audio_buffer.committed", item_id });
   for (const outcome of ["completed", "failed"]) {
     commit(outcome);
     model.receive({
@@ -993,7 +1023,7 @@ test("replayed commits cannot reopen settled callers on reconnect", (t) => {
   const panel = new Socket();
   handleFrontendConnection(panel);
   t.after(() => panel.close());
-  assert.deepEqual(panel.sent[0].pendingCallers, ["pending"]);
+  assert.deepEqual(sent(panel, "bridge.ready", 0).pendingCallers, ["pending"]);
 });
 
 for (const outcome of ["completed", "failed"]) {
@@ -1014,16 +1044,13 @@ for (const outcome of ["completed", "failed"]) {
     const panel = new Socket();
     handleFrontendConnection(panel);
     t.after(() => panel.close());
-    assert.deepEqual(panel.sent[0].pendingCallers, []);
+    assert.deepEqual(sent(panel, "bridge.ready", 0).pendingCallers, []);
     model.receive(commit);
     model.receive({ type: "response.output_audio_transcript.done",
       item_id: "answer", response_id: "r", transcript: "Live answer" });
     model.receive(result);
 
-    let items = [];
-    for (const ev of panel.sent) {
-      handleRealtimeEvent(ev, update => { items = typeof update === "function" ? update(items) : update; });
-    }
+    const items = transcript(panel.sent);
     assert.deepEqual(items.map(item => item.content[0].text), ["Live answer"]);
   });
 }
@@ -1031,7 +1058,7 @@ for (const outcome of ["completed", "failed"]) {
 test("replaying whole caller turns in reverse cannot restore history or interrupt a live reply", (t) => {
   const { model, frontend } = connect(t);
   accept(model);
-  const turn = (item_id, previous_item_id) => {
+  const turn = (item_id: string, previous_item_id?: string) => {
     model.receive({ type: "input_audio_buffer.speech_started", item_id });
     model.receive({ type: "input_audio_buffer.committed", item_id, previous_item_id });
     model.receive({ type: "conversation.item.input_audio_transcription.completed",
@@ -1075,7 +1102,7 @@ test("a reused event ID cannot hide a different caller item or content part", (t
   const panel = new Socket();
   handleFrontendConnection(panel);
   t.after(() => panel.close());
-  assert.deepEqual(panel.sent[0].pendingCallers, []);
+  assert.deepEqual(sent(panel, "bridge.ready", 0).pendingCallers, []);
 });
 
 test("invalid transcription indexes cannot settle a caller or consume its event ID", (t) => {
@@ -1107,8 +1134,9 @@ test("without event IDs, each transcription outcome and content part reaches the
 });
 
 test("an output limit preserves spoken text until a real playback interruption", () => {
-  let items = [];
-  const receive = ev => handleRealtimeEvent(ev, update => { items = update(items); });
+  let items: Item[] = [];
+  const receive = (event: PanelEvent) =>
+    handleRealtimeEvent(event, update => { items = update(items); });
   receive({ type: "response.output_audio_transcript.done", item_id: "reply",
     response_id: "r", transcript: "Here is" });
   receive({ type: "response.done", response: { id: "r", status: "incomplete",
@@ -1122,8 +1150,9 @@ test("an output limit preserves spoken text until a real playback interruption",
 });
 
 test("late truncation confirmations do not invent a reply after the next caller turn", () => {
-  let items = [];
-  const receive = ev => handleRealtimeEvent(ev, update => { items = update(items); });
+  let items: Item[] = [];
+  const receive = (event: PanelEvent) =>
+    handleRealtimeEvent(event, update => { items = update(items); });
   receive({ type: "input_audio_buffer.committed", item_id: "a" });
   receive({ ...speech, item_id: "b" });
   receive({ type: "conversation.item.truncated", item_id: "unheard" });

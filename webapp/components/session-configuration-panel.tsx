@@ -15,8 +15,7 @@ import { toolTemplates } from "@/lib/tool-templates";
 import { ToolConfigurationDialog } from "./tool-configuration-dialog";
 import { BackendTag } from "./backend-tag";
 import { useBackendTools } from "@/lib/use-backend-tools";
-
-export type Config = { instructions?: string; voice?: string; tools?: object[] };
+import type { Config } from "@/components/types";
 
 interface SessionConfigurationPanelProps {
   address: string;
@@ -95,8 +94,8 @@ const SessionConfigurationPanel: React.FC<SessionConfigurationPanelProps> = ({
     setSelectedTemplate(val);
 
     // Determine if the selected template is from local or backend
-    let templateObj =
-      toolTemplates.find((t) => t.name === val) || backendTools.find((t: any) => t.name === val);
+    const templateObj =
+      toolTemplates.find((t) => t.name === val) || backendTools.find((t) => t.name === val);
 
     if (templateObj) {
       setEditingSchemaStr(JSON.stringify(templateObj, null, 2));
@@ -124,7 +123,7 @@ const SessionConfigurationPanel: React.FC<SessionConfigurationPanelProps> = ({
   };
 
   const isBackendTool = (name: string): boolean => {
-    return backendTools.some((t: any) => t.name === name);
+    return backendTools.some((t) => t.name === name);
   };
 
   return (

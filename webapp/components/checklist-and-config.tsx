@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Circle, CheckCircle, Loader2 } from "lucide-react";
 import { webhookReady } from "@/lib/twilio-webhook";
-import { PhoneNumber } from "@/components/types";
+import type { PhoneNumber } from "@/components/types";
 import {
   Select,
   SelectContent,

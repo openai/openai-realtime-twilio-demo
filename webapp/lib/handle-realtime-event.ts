@@ -1,16 +1,69 @@
-import type { Item } from "@/components/types";
+import type { Config, Item } from "../components/types.ts";
 
-function row(fields: Partial<Item>): Item {
-  return { object: "realtime.item", timestamp: new Date().toLocaleTimeString(), ...fields } as Item;
+type ToolCall = {
+  type: "function_call";
+  id: string;
+  name: string;
+  arguments: string;
+  call_id: string;
+  status: string;
+};
+
+export type PanelEvent =
+  | { type: "session.created" | "response.created" }
+  | {
+      type: "bridge.ready";
+      active: boolean;
+      config: Config;
+      voices?: string[];
+      pendingCallers?: string[];
+      manual: ToolCall[];
+    }
+  | { type: "bridge.saved"; config: Config }
+  | { type: "bridge.ended"; error?: string }
+  | { type: "bridge.cancelled"; response_id: string; played?: string[] }
+  | { type: "error"; error?: { message?: string } }
+  | {
+      type: "input_audio_buffer.speech_started" | "input_audio_buffer.committed";
+      item_id: string;
+      previous_item_id?: string;
+    }
+  | {
+      type: "conversation.item.added";
+      item: { type: "function_call_output"; id: string; call_id: string; output: string };
+    }
+  | {
+      type:
+        | "conversation.item.input_audio_transcription.completed"
+        | "conversation.item.input_audio_transcription.failed";
+      item_id: string;
+      transcript?: string;
+    }
+  | { type: "response.output_audio_transcript.delta"; item_id: string; response_id?: string; delta: string }
+  | { type: "response.output_audio_transcript.done"; item_id: string; response_id?: string; transcript: string }
+  | { type: "conversation.item.truncated" | "bridge.interrupted"; item_id: string }
+  | {
+      type: "response.done";
+      response: {
+        id?: string;
+        status: string;
+        output?: (ToolCall | { id: string; type: "message" })[];
+        status_details?: { reason: string };
+      };
+      manual?: string[];
+    };
+
+function row(fields: Omit<Item, "object">): Item {
+  return { object: "realtime.item", timestamp: new Date().toLocaleTimeString(), ...fields };
 }
 
 const content = (text: string) => [{ type: "text", text }];
 
 export default function handleRealtimeEvent(
-  ev: any,
-  setItems: React.Dispatch<React.SetStateAction<Item[]>>
+  ev: PanelEvent,
+  setItems: (update: (items: Item[]) => Item[]) => void
 ) {
-  function upsert(id: string, fields: Partial<Item>, reserve = false) {
+  function upsert(id: string, fields: Omit<Item, "object" | "id">, reserve = false) {
     if (!id) return;
     setItems((prev) => {
       const index = prev.findIndex((m) => m.id === id);
@@ -41,7 +94,7 @@ export default function handleRealtimeEvent(
     }, true);
   }
 
-  function addTool(item: any, manual: boolean) {
+  function addTool(item: ToolCall, manual: boolean) {
     upsert(
       item.id,
       {
@@ -57,12 +110,12 @@ export default function handleRealtimeEvent(
 
   switch (ev.type) {
     case "session.created":
-      setItems([]);
+      setItems(() => []);
       break;
     case "bridge.ready":
       // The panel may have missed a hangup and an entirely new session.
       // Never carry another caller's rows across a gap in the event stream.
-      setItems([]);
+      setItems(() => []);
       for (const id of ev.pendingCallers ?? []) reserveCaller(id);
       for (const item of ev.manual) addTool(item, true);
       break;
@@ -172,7 +225,7 @@ export default function handleRealtimeEvent(
       break;
     case "response.done":
       if (ev.response.status !== "completed") {
-        const ids = new Set((ev.response.output ?? []).map((m: Item) => m.id));
+        const ids = new Set((ev.response.output ?? []).map((m) => m.id));
         const incomplete = ev.response.status === "incomplete";
         setItems((prev) =>
           prev.map((m) =>

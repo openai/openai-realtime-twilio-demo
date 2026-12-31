@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "Node16",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "rewriteRelativeImportExtensions": true,
+    "verbatimModuleSyntax": true,
+    "allowJs": false,
     "types": ["node"],
     "strict": true,
     "esModuleInterop": true,
@@ -10,9 +14,8 @@
     "outDir": "./dist",
     "rootDir": "./src",
     "noEmitOnError": true,
-    "resolveJsonModule": true, 
-    "incremental": true 
+    "resolveJsonModule": true
   },
-  "include": ["src/**/*"],
+  "include": ["src/**/*.ts"],
   "exclude": ["node_modules"]
 }

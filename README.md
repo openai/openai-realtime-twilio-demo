@@ -27,12 +27,15 @@ The simulator uses the real bridge with scripted peers, silent PCMU frames and a
 
 ## Run the CI checks locally
 
+Both packages use strict TypeScript and ES modules. Keep executable source, tests and configuration in `.ts` or `.tsx` files. PostCSS reads its plugin list from [postcss.config.json](webapp/postcss.config.json).
+
+The bridge uses explicit `.ts` extensions for relative imports. Development, tests and the offline simulator run through `tsx`. For production, `npm run build` rewrites those extensions and places the ESM modules and TwiML template in `dist/` for `npm start`. Generated JavaScript stays out of Git.
+
 GitHub Actions builds both packages and runs the tests on pull requests, merge queue entries and pushes to `main`. From the repository root with Node.js 22, run the following in one terminal. Leave loopback ports 3000 and 8783 free for Playwright.
 
 ```sh
 cd websocket-server
 npm ci
-npm run build
 npm test
 
 cd ../webapp
@@ -44,7 +47,7 @@ npm run test:e2e
 
 On Linux, add `--with-deps` to the Playwright install command if browser libraries are missing. Rebuild the web app after changing application code. Playwright starts and stops the production web app and simulator automatically.
 
-The gateway test sends a signed webhook and streams audio over local WebSockets to a simulated Realtime server. Chromium tests cover interruption, hangup, tool replies, tab handoff, reconnects and saved settings. The setup checklist uses simulated phone numbers and tunnel responses. No secrets or external calls are required to run the tests. On failure, CI keeps Playwright screenshots and traces for seven days. To inspect a downloaded trace, run `npx playwright show-trace path/to/trace.zip` from `webapp`.
+`npm test` builds the bridge, type-checks the simulator and tests, and exercises the compiled entry point with Node. The gateway test sends a signed webhook and streams audio over local WebSockets to a simulated Realtime server. Chromium tests cover interruption, hangup, tool replies, tab handoff, reconnects and saved settings. The setup checklist uses simulated phone numbers and tunnel responses. No secrets or external calls are required to run the tests. On failure, CI keeps Playwright screenshots and traces for seven days. To inspect a downloaded trace, run `npx playwright show-trace path/to/trace.zip` from `webapp`.
 
 ## Overview
 

@@ -1,4 +1,5 @@
 import React from "react";
+import type { ToolSchema } from "@/components/types";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -28,7 +29,7 @@ interface ToolConfigurationDialogProps {
   onTemplateChange: (val: string) => void;
   onSchemaChange: (val: string) => void;
   onSave: () => void;
-  backendTools: any[]; // schemas returned from the server
+  backendTools: ToolSchema[]; // schemas returned from the server
 }
 
 export const ToolConfigurationDialog: React.FC<
@@ -51,7 +52,7 @@ export const ToolConfigurationDialog: React.FC<
     source: "local",
   }));
 
-  const backendTemplateOptions = backendTools.map((t: any) => ({
+  const backendTemplateOptions = backendTools.map((t) => ({
     ...t,
     source: "backend",
   }));

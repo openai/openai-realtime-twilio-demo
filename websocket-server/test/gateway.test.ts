@@ -1,27 +1,33 @@
-const { test } = require("node:test");
-const assert = require("node:assert/strict");
-const { once, on } = require("node:events");
-const { createServer } = require("node:http");
-const { brotliCompressSync } = require("node:zlib");
-const { WebSocket, WebSocketServer } = require("ws");
-const twilio = require("twilio");
-const { createGateway } = require("../src/server");
-const { createPanel } = require("../src/panel");
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { once, on } from "node:events";
+import { createServer, type Server, type OutgoingHttpHeaders } from "node:http";
+import { brotliCompressSync } from "node:zlib";
+import { WebSocket, WebSocketServer } from "ws";
+import twilio from "twilio";
+import { createGateway } from "../src/server.ts";
+import { createPanel } from "../src/panel.ts";
+import type { ModelCommand, PhoneCommand } from "../src/types.ts";
+import { localPanelRequest } from "../../webapp/lib/local-panel-request.ts";
+import { webhookReady, voiceMethod } from "../../webapp/lib/twilio-webhook.ts";
+import type { PanelEvent } from "../../webapp/lib/handle-realtime-event.ts";
 
 const origin = "https://example.invalid";
 const token = "fixture-only";
 const local = "http://localhost:3000";
-const signature = (path, params = {}) =>
+const signature = (path: string, params: Record<string, string> = {}) =>
   twilio.getExpectedTwilioSignature(token, origin + path, params);
 
-async function listen(t, server) {
+async function listen(t: TestContext, server: Server) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => server.close());
-  return "127.0.0.1:" + server.address().port;
+  t.after(() => { server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  return "127.0.0.1:" + address.port;
 }
 
-async function handshake(address, path, headers) {
+async function handshake(address: string, path: string, headers: OutgoingHttpHeaders) {
   const ws = new WebSocket("ws://" + address + path, { headers });
   await once(ws, "open");
   ws.close();
@@ -30,7 +36,7 @@ async function handshake(address, path, headers) {
 
 test("the tunnel only serves signed TwiML and signed call upgrades, never /logs or /tools", async (t) => {
   const addr = await listen(t, createGateway(origin, token, "fixture"));
-  const post = (sig, caller = "fixture") =>
+  const post = (sig: string, caller = "fixture") =>
     fetch("http://" + addr + "/twiml", {
       method: "POST",
       body: new URLSearchParams({ From: caller }),
@@ -51,7 +57,7 @@ test("the tunnel only serves signed TwiML and signed call upgrades, never /logs 
 
 test("the gateway rejects compressed and oversized forms without exposing parser errors", async (t) => {
   const addr = await listen(t, createGateway(origin, token, "fixture"));
-  const post = (body, encoding = "identity") =>
+  const post = (body: string | Buffer<ArrayBuffer>, encoding = "identity") =>
     fetch(`http://${addr}/twiml`, {
       method: "POST",
       headers: {
@@ -74,15 +80,15 @@ test("the gateway rejects compressed and oversized forms without exposing parser
 
 // Buffer messages from the moment a socket connects, including back-to-back
 // media and mark frames that can arrive in a single TCP read.
-function peer(t, socket) {
+function peer<Message>(t: TestContext, socket: WebSocket) {
   t.after(() => socket.terminate());
   const messages = on(socket, "message", { close: ["close"] });
   return {
-    send: (event) => socket.send(JSON.stringify(event)),
-    async read() {
+    send: (event: object) => socket.send(JSON.stringify(event)),
+    async read(): Promise<Message> {
       const { value } = await messages.next();
       assert.ok(value, "Socket closed before the expected message");
-      return JSON.parse(value[0]);
+      return JSON.parse(value[0].toString());
     },
   };
 }
@@ -96,7 +102,7 @@ test("a signed call carries audio through the gateway and tears down both socket
   const gateway = createGateway(origin, token, "fixture", () => new WebSocket("ws://" + address));
   const gatewayAddr = await listen(t, gateway);
   const panelAddr = await listen(t, createPanel());
-  const panel = peer(t, new WebSocket(`ws://${panelAddr}/logs`, { origin: local }));
+  const panel = peer<PanelEvent>(t, new WebSocket(`ws://${panelAddr}/logs`, { origin: local }));
   assert.equal((await panel.read()).type, "bridge.ready");
   panel.send({ type: "session.update", session: { voice: "sage" } });
   assert.equal((await panel.read()).type, "bridge.saved");
@@ -108,14 +114,14 @@ test("a signed call carries audio through the gateway and tears down both socket
     body: new URLSearchParams(params),
   });
   assert.equal(res.status, 200);
-  assert.match(res.headers.get("content-type"), /text\/xml/);
+  assert.match(res.headers.get("content-type") ?? "", /text\/xml/);
   const streamUrl = (await res.text()).match(/<Stream\s+url="([^"]+)"/)?.[1];
   assert.equal(streamUrl, "wss://example.invalid/call");
   const path = new URL(streamUrl).pathname;
   const socket = new WebSocket(`ws://${gatewayAddr}${path}`, {
     headers: { "x-twilio-signature": signature(path) },
   });
-  const phone = peer(t, socket);
+  const phone = peer<PhoneCommand>(t, socket);
   await once(socket, "open");
   const connected = once(realtime, "connection");
   const streamSid = "MZ123";
@@ -125,7 +131,7 @@ test("a signed call carries audio through the gateway and tears down both socket
   phone.send({ event: "media", streamSid, media: { timestamp: "0", payload: audio } });
 
   const [modelSocket] = await connected;
-  const model = peer(t, modelSocket);
+  const model = peer<ModelCommand>(t, modelSocket);
   model.send({ type: "session.created" });
   assert.equal((await panel.read()).type, "session.created");
   const update = await model.read();
@@ -175,8 +181,8 @@ test("the panel rejects unknown origins, tunnel hosts and direct call upgrades",
 });
 
 test("phone number management requires a local host and same-origin JSON writes", () => {
-  const { localPanelRequest } = require("../../webapp/lib/local-panel-request");
-  const allowed = (method, headers) => localPanelRequest(new Request(local, { method, headers }));
+  const allowed = (method: string, headers: Record<string, string>) =>
+    localPanelRequest(new Request(local, { method, headers }));
   const host = "localhost:3000";
   const headers = { host, origin: local, "content-type": "application/json" };
   assert.ok(allowed("GET", { host }));
@@ -188,7 +194,6 @@ test("phone number management requires a local host and same-origin JSON writes"
 });
 
 test("the checklist requires the exact TwiML URL and POST, even for existing numbers", () => {
-  const { webhookReady, voiceMethod } = require("../../webapp/lib/twilio-webhook");
   const url = origin + "/twiml";
   assert.equal(voiceMethod, "POST");
   assert.ok(webhookReady(url, url, "POST"));

@@ -1,12 +1,20 @@
 // An isolated local control panel with scripted peers. No gateway, dotenv,
 // account, microphone or model connection is involved.
-const { EventEmitter } = require("node:events");
-const { createPanel } = require("../src/panel");
-const { handleCallConnection, handleFrontendConnection } = require("../src/sessionManager");
+import { EventEmitter } from "node:events";
+import { createPanel } from "../src/panel.ts";
+import {
+  handleCallConnection,
+  handleFrontendConnection,
+  type Connection,
+} from "../src/sessionManager.ts";
+import type { ModelCommand, PhoneCommand } from "../src/types.ts";
 
-class Peer extends EventEmitter {
-  readyState = 1;
-  receive(event) {
+class Peer extends EventEmitter implements Connection {
+  readyState: Connection["readyState"] = 1;
+  constructor(readonly send: (data: string) => void) {
+    super();
+  }
+  receive(event: object) {
     if (this.readyState === 1) this.emit("message", Buffer.from(JSON.stringify(event)));
   }
   close() {
@@ -15,13 +23,13 @@ class Peer extends EventEmitter {
   }
 }
 
-let phone,
-  model,
-  serial = 0;
+let phone: Peer;
+let model: Peer;
+let serial = 0;
 const id = () => String(++serial);
-const silence = (ms) => Buffer.alloc(ms * 8, 0xff).toString("base64");
+const silence = (ms: number) => Buffer.alloc(ms * 8, 0xff).toString("base64");
 
-function caller(transcript) {
+function caller(transcript: string) {
   const item_id = id();
   phone.receive({ event: "media", media: { timestamp: 0, payload: silence(20) } });
   model.receive({ type: "input_audio_buffer.speech_started", item_id });
@@ -33,7 +41,7 @@ function caller(transcript) {
   });
 }
 
-function reply(transcript) {
+function reply(transcript: string) {
   const response_id = id(),
     item_id = id();
   model.receive({ type: "response.created", response: { id: response_id } });
@@ -58,11 +66,9 @@ function reply(transcript) {
 
 function start() {
   phone?.close();
-  phone = new Peer();
-  model = new Peer();
   let queuedUntil = 0;
-  phone.send = (data) => {
-    const event = JSON.parse(data);
+  phone = new Peer((data) => {
+    const event: PhoneCommand = JSON.parse(data);
     if (event.event === "clear") queuedUntil = 0;
     // Browser tests can hold marks so the caller always interrupts queued audio.
     if (event.event === "mark" && process.env.DEMO_HOLD_PLAYBACK !== "1") {
@@ -70,9 +76,9 @@ function start() {
       queuedUntil = Math.max(Date.now(), queuedUntil) + 40;
       setTimeout(() => target.receive(event), queuedUntil - Date.now());
     }
-  };
-  model.send = (data) => {
-    const event = JSON.parse(data);
+  });
+  model = new Peer((data) => {
+    const event: ModelCommand = JSON.parse(data);
     switch (event.type) {
       case "session.update":
         model.receive({ type: "session.updated", session: event.session });
@@ -84,7 +90,7 @@ function start() {
         reply("Thanks, I received the tool result.");
         break;
     }
-  };
+  });
   handleCallConnection(phone, () => model);
   phone.receive({
     event: "start",
@@ -102,7 +108,7 @@ function start() {
 createPanel((ws) => {
   handleFrontendConnection(ws);
   ws.on("message", (data) => {
-    let msg;
+    let msg: { type: string; action?: string };
     try {
       msg = JSON.parse(data.toString());
     } catch {
