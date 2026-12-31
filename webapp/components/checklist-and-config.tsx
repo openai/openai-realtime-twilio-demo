@@ -163,7 +163,7 @@ export default function ChecklistAndConfig({
       {
         label: "Set up Twilio account",
         done: hasCredentials,
-        description: "Then update account details in webapp/.env",
+        description: "Set TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN in webapp/.env.",
         field: (
           <Button
             className="w-full"
@@ -176,7 +176,7 @@ export default function ChecklistAndConfig({
       {
         label: "Set up Twilio phone number",
         done: phoneNumbers.length > 0,
-        description: "Costs around $1.15/month",
+        description: "Choose a voice number you control.",
         field:
           phoneNumbers.length > 0 ? (
             phoneNumbers.length === 1 ? (
@@ -219,15 +219,23 @@ export default function ChecklistAndConfig({
           ),
       },
       {
-        label: "Start local WebSocket server",
+        label: "Start ngrok, then the WebSocket server",
         done: localServerUp,
-        description: "cd websocket-server && npm run dev",
-        field: null,
+        description: <code>ngrok http 127.0.0.1:8081</code>,
+        field: (
+          <p className="text-sm">
+            In <code>websocket-server/.env</code>, set <code>OPENAI_API_KEY</code>,
+            the same <code>TWILIO_AUTH_TOKEN</code> and <code>PUBLIC_URL</code>{" "}
+            (the ngrok HTTPS origin without <code>/twiml</code>).
+            Then run <code>npm run dev</code> in{" "}
+            <code>websocket-server</code>.
+          </p>
+        ),
       },
       {
-        label: "Start ngrok",
+        label: "Check the ngrok tunnel",
         done: publicUrlAccessible,
-        description: "Then set ngrok URL in websocket-server/.env",
+        description: "If the URL changes, update PUBLIC_URL and restart the server.",
         field: (
           <div className="flex items-center gap-2 w-full">
             <div className="flex-1">
@@ -253,7 +261,7 @@ export default function ChecklistAndConfig({
       {
         label: "Update Twilio webhook URL",
         done: isWebhookReady,
-        description: "Use HTTP POST for incoming calls",
+        description: "This routes the selected number’s incoming calls to /twiml by HTTP POST.",
         field: (
           <div className="flex items-center gap-2 w-full">
             <div className="flex-1">
@@ -309,7 +317,7 @@ export default function ChecklistAndConfig({
 
   return (
     <Dialog open={!ready}>
-      <DialogContent className="w-full max-w-[800px]">
+      <DialogContent className="max-h-[95dvh] w-full max-w-[800px] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Setup Checklist</DialogTitle>
           <DialogDescription>
