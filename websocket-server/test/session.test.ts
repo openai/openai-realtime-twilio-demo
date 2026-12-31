@@ -37,8 +37,13 @@ function sent<T extends { type: string }, K extends T["type"]>(
 }
 
 class ModelSocket extends Socket<ModelCommand> {
-  constructor(readonly url: string, readonly options: WebSocket.ClientOptions) {
+  readonly url: string;
+  readonly options: WebSocket.ClientOptions;
+
+  constructor(url: string, options: WebSocket.ClientOptions) {
     super();
+    this.url = url;
+    this.options = options;
     this.readyState = 0;
   }
 }

@@ -5,6 +5,7 @@
     "moduleResolution": "NodeNext",
     "rewriteRelativeImportExtensions": true,
     "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
     "allowJs": false,
     "types": ["node"],
     "strict": true,

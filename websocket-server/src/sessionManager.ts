@@ -124,6 +124,8 @@ export function handleCallConnection(ws: Connection, openModel: () => Connection
 }
 
 class Call {
+  private readonly phone: Connection;
+  private readonly openModel: () => Connection;
   private model?: Connection;
   private sid = "";
   private pending?: string[] = [];
@@ -150,10 +152,9 @@ class Call {
     })
   );
 
-  constructor(
-    private phone: Connection,
-    private openModel: () => Connection
-  ) {
+  constructor(phone: Connection, openModel: () => Connection) {
+    this.phone = phone;
+    this.openModel = openModel;
     this.armTimeout();
     phone.on("message", (data) => {
       if (current === this) this.onPhone(read(data));
