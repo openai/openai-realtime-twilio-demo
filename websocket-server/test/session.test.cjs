@@ -453,6 +453,82 @@ test("synthetic one-second 8 kHz PCMU sweep is byte exact across setup and irreg
   assert.ok(!frontend.sent.some((e) => e.type === delta.type));
 });
 
+function timedCall(t) {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const call = connect(t); // One 20 ms frame at timestamp zero, before session.updated.
+  function receive(at, timestamp, bytes) {
+    now = at;
+    call.phone.receive({
+      event: "media",
+      media: { timestamp, payload: bytes.toString("base64") },
+    });
+  }
+  function audio() {
+    return call.model.sent
+      .filter((event) => event.type === "input_audio_buffer.append")
+      .map((event) => Buffer.from(event.audio, "base64"));
+  }
+  return { ...call, receive, audio };
+}
+
+test("PCMU preserves a caller pause across setup and uses the actual frame length", (t) => {
+  const { model, receive, audio } = timedCall(t);
+  const first = Buffer.alloc(240, 0x23); // 30 ms
+  const next = Buffer.alloc(80, 0x45);
+  receive(20, "20", first);
+  receive(650, "650", next);
+  assert.deepEqual(audio(), []);
+  accept(model);
+  receive(660, 660, first);
+  assert.deepEqual(Buffer.concat(audio()), Buffer.concat([
+    Buffer.alloc(160, 0xff), first, Buffer.alloc(600 * 8, 0xff), next, first,
+  ]));
+});
+
+test("PCMU pads only time missing on both clocks, with a one-second ceiling", (t) => {
+  const { model, receive, audio } = timedCall(t);
+  accept(model);
+  const frame = Buffer.alloc(160, 0x42);
+  receive(520, 20, frame);      // Network delay, contiguous samples.
+  receive(540, 1040, frame);    // Timestamp jump, no delay.
+  receive(579, 1079, frame);    // 19 ms gap, below one frame.
+  receive(619, 1119, frame);    // 20 ms missing on both clocks.
+  receive(739, 1439, frame);    // Only 100 of 300 ms missing at receipt.
+  receive(1259, 1659, frame);   // Only 200 of 500 ms missing in the stream.
+  receive(8279, 8679, frame);   // Never fill a multi-second gap in full.
+  receive(8299, 8699, frame);   // No extra silence on the next frame.
+  assert.deepEqual(audio().slice(1), [0, 0, 0, 20, 100, 200, 1000, 0].map(ms =>
+    Buffer.concat([Buffer.alloc(ms * 8, 0xff), frame])
+  ));
+});
+
+test("PCMU keeps overlapping frames intact and recovers from a bad media clock", (t) => {
+  const { model, receive, audio } = timedCall(t);
+  accept(model);
+  const frame = Buffer.alloc(160, 0x24);
+  receive(200, 10, frame);
+  receive(400, 10, frame);
+  receive(600, 0, frame);
+  receive(800, 400, frame);
+  receive(1000, Number.MAX_VALUE, frame);
+  receive(1200, 600, frame);
+  receive(1400, 800, frame);
+  assert.deepEqual(audio().slice(1, 7), Array(6).fill(frame));
+  assert.deepEqual(audio()[7], Buffer.concat([Buffer.alloc(180 * 8, 0xff), frame]));
+});
+
+test("PCMU gap padding counts toward the five-second setup limit", (t) => {
+  const { model, receive, phone, frontend, audio } = timedCall(t);
+  receive(1020, 1020, Buffer.alloc(3980 * 8, 0x42));
+  assert.equal(phone.readyState, Socket.OPEN);
+  receive(1021, 5000, Buffer.alloc(1));
+  assert.notEqual(phone.readyState, Socket.OPEN);
+  assert.notEqual(model.readyState, Socket.OPEN);
+  assert.equal(frontend.sent.at(-1).error, "Audio setup buffer full");
+  assert.deepEqual(audio(), []);
+});
+
 for (const fault of [
   "input",
   "output",
