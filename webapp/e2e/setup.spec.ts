@@ -1,5 +1,17 @@
 import { expect, test } from "@playwright/test";
 
+test("the setup instructions and final button are reachable on a small screen", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.route("/api/twilio", (route) => route.fulfill({ json: { credentialsSet: false } }));
+  await page.goto("/");
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "Setup Checklist" })).toBeInViewport();
+  const proceed = dialog.getByRole("button", { name: "Let's go!" });
+  await proceed.scrollIntoViewIfNeeded();
+  await expect(proceed).toBeInViewport({ ratio: 1 });
+});
+
 test("setup waits for POST routing on the selected number, even after a successful update", async ({ page }) => {
   const publicUrl = "https://tunnel.invalid";
   const voiceUrl = publicUrl + "/twiml";
