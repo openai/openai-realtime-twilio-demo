@@ -14,8 +14,7 @@
     "outDir": "./dist",
     "rootDir": "./src",
     "noEmitOnError": true,
-    "resolveJsonModule": true,
-    "incremental": true
+    "resolveJsonModule": true
   },
   "include": ["src/**/*.ts"],
   "exclude": ["node_modules"]

@@ -5,11 +5,11 @@
   "type": "module",
   "main": "dist/server.js",
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && tsx scripts/copy-twiml.ts",
     "start": "node dist/server.js",
     "dev": "nodemon --watch 'src/**/*' --watch '.env' --ext 'ts,xml,env' --exec tsx src/server.ts",
     "typecheck": "tsc -p test",
-    "test": "npm run typecheck && tsx --test test/*.test.ts",
+    "test": "npm run build && npm run typecheck && tsx --test test/*.test.ts",
     "demo": "tsx test/demo.ts"
   },
   "keywords": [],

@@ -697,6 +697,27 @@ test("backend exceptions and invalid arguments are reported without leaking deta
   assert.equal(model.sent.at(-1)?.type, "response.create");
 });
 
+test("malformed weather arguments cannot trigger outbound requests", async (t) => {
+  const { model } = connect(t);
+  accept(model);
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json({}));
+  const invalid = [
+    "null", "42", "[]", "{}", '{"latitude":1}', '{"longitude":2}',
+    '{"latitude":"1","longitude":2}', '{"latitude":1,"longitude":1e999}',
+  ];
+  const calls = invalid.map((args, i) => ({ ...weather, call_id: String(i), arguments: args }));
+  model.receive(done("bad-args", calls));
+  await tick();
+  assert.equal(request.mock.callCount(), 0);
+  assert.equal(model.sent.length, 2 + calls.length + 1);
+  for (const [i, call] of calls.entries()) {
+    const { item } = sent(model, "conversation.item.create", i + 2);
+    assert.equal(item.call_id, call.call_id);
+    assert.deepEqual(JSON.parse(item.output), { error: "Tool execution failed" });
+  }
+  assert.equal(model.sent.at(-1)?.type, "response.create");
+});
+
 test("hangup aborts in-flight work and discards a late manual answer", async (t) => {
   const { model, phone, frontend } = connect(t);
   accept(model);

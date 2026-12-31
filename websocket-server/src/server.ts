@@ -2,7 +2,7 @@ import express from "express";
 import { WebSocket, WebSocketServer } from "ws";
 import dotenv from "dotenv";
 import http from "node:http";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import cors from "cors";
 import twilio from "twilio";
 import { handleCallConnection, type Connection } from "./sessionManager.ts";
@@ -29,7 +29,7 @@ export function createGateway(
   }
   const app = express();
   const server = http.createServer(app);
-  const twiml = readFileSync(new URL("../src/twiml.xml", import.meta.url), "utf8").replace(
+  const twiml = readFileSync(new URL("./twiml.xml", import.meta.url), "utf8").replace(
     "{{WS_URL}}",
     `wss://${url.host}/call`
   );
@@ -75,7 +75,13 @@ export function createGateway(
   return server;
 }
 
-if (import.meta.filename === process.argv[1]) {
+// Node 22.13–22.17 lack import.meta.main. Node resolves symlinks in the
+// module filename but preserves the launch path in argv.
+const isMain = import.meta.main ?? (
+  process.argv[1] && existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === import.meta.filename
+);
+if (isMain) {
   dotenv.config();
   const {
     PORT = "8081",
