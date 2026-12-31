@@ -75,6 +75,8 @@ The live demo supports one call and one local operator. A second call is rejecte
 
 Audio waits up to five seconds for the server to confirm the required session configuration. The bridge stops the call if the buffer fills or setup fails. Each outbound media chunk covers at most 40 ms. On interruption, the bridge clears queued audio and retains only the duration confirmed by [Twilio playback marks](https://www.twilio.com/docs/voice/media-streams/websocket-messages). This conservative estimate can omit audio played before a delayed acknowledgement. A transcript marked interrupted cannot be aligned exactly to the words heard.
 
+Twilio timestamps do not travel with the samples sent to Realtime. When both the media timestamps and the time between arrivals show at least 20 ms of missing audio, the bridge prepends up to one second of μ-law silence to the next frame. This preserves pauses for turn detection without guessing the missing words. Padding counts toward the startup buffer and can increase billed audio. It cannot recover lost speech or end a turn before the next frame arrives.
+
 ### Life of a phone call
 
 Setup

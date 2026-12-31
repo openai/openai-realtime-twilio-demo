@@ -4,8 +4,11 @@ import { Tools } from "./tools";
 
 type Config = { voice?: string; instructions?: string; tools?: unknown[] };
 
-const MAX_STARTUP_BYTES = 5 * 8000;
+const PCMU_BYTES_PER_MS = 8;
 const SETUP_MS = 5000;
+const MAX_STARTUP_BYTES = SETUP_MS * PCMU_BYTES_PER_MS;
+const MIN_GAP_BYTES = 20 * PCMU_BYTES_PER_MS;
+const MAX_GAP_BYTES = 1000 * PCMU_BYTES_PER_MS;
 const VOICES = [
   "alloy", "ash", "ballad", "cedar", "coral", "echo", "marin", "sage", "shimmer", "verse",
 ];
@@ -112,6 +115,7 @@ class Call {
   private sid?: string;
   private pending?: string[] = [];
   private bytes = 0;
+  private lastFrame?: { mediaEnd: number; receivedEnd: number };
   private timer?: NodeJS.Timeout;
   private updating?: Config;
   private revision = 0;
@@ -188,13 +192,16 @@ class Call {
         const payload = msg.media?.payload;
         const bytes = decode(payload);
         if (!bytes) return this.end("Invalid phone audio");
+        const padding = this.gapBytes(Number(timestamp), bytes.length);
         if (this.pending) {
-          this.bytes += bytes.length;
+          this.bytes += bytes.length + padding;
           if (this.bytes > MAX_STARTUP_BYTES) return this.end("Audio setup buffer full");
-          this.pending.push(payload);
-        } else {
-          this.append(payload);
         }
+        const audio = padding
+          ? Buffer.concat([Buffer.alloc(padding, 0xff), bytes]).toString("base64")
+          : payload;
+        if (this.pending) this.pending.push(audio);
+        else this.append(audio);
         break;
       }
       case "mark":
@@ -204,6 +211,29 @@ class Call {
       case "close":
         this.end();
     }
+  }
+
+  // Realtime sees concatenated samples, without Twilio's presentation timestamps.
+  // Only pad a pause visible on both clocks. A timestamp jump alone must not
+  // manufacture a turn boundary, and a network stall alone isn't missing audio.
+  private gapBytes(timestamp: number, length: number) {
+    const start = timestamp * PCMU_BYTES_PER_MS;
+    const received = Math.floor(performance.now() * PCMU_BYTES_PER_MS);
+    const previous = this.lastFrame;
+    const end = start + length;
+    // Re-anchor after a clock reset so an old frame can't create a false gap.
+    if (!Number.isSafeInteger(end) || (previous && end < previous.mediaEnd)) {
+      this.lastFrame = undefined;
+      return 0;
+    }
+    this.lastFrame = { mediaEnd: end, receivedEnd: received + length };
+    if (!previous) return 0;
+    const gap = Math.min(
+      start - previous.mediaEnd,
+      received - previous.receivedEnd,
+      MAX_GAP_BYTES
+    );
+    return gap >= MIN_GAP_BYTES ? gap : 0;
   }
 
   private append(audio: string) {
@@ -406,7 +436,7 @@ class Call {
       type: "conversation.item.truncate",
       item_id: itemId,
       content_index: contentIndex,
-      audio_end_ms: Math.floor(played / 8),
+      audio_end_ms: Math.floor(played / PCMU_BYTES_PER_MS),
     });
   }
 
